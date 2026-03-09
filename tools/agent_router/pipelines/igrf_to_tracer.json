@@ -1,0 +1,48 @@
+{
+  "name": "IGRF → Coordinates → T96 → Tracer",
+  "description": "Core physics pipeline: from internal field to field line tracing.",
+  "phases": [
+    {
+      "id": "igrf_cpu",
+      "task": "implement_code",
+      "request": "Implement the IGRF-13/14 module: (1) tools/fetch_igrf_coeffs.py — downloader that fetches the official coefficient file from NOAA. (2) src/igrf/coefficients.py — parser that loads the downloaded file. (3) src/igrf/igrf.py — CPU NumPy spherical harmonic evaluation. (4) tests/test_igrf.py — tests using 3-5 spot-check values from IAGA published test vectors (cite the source). Do NOT generate coefficient data inline. Follow AGENT.md Scientific Data Rule.",
+      "test_cmd": ".venv/bin/python -m pytest tests/test_igrf.py -v",
+      "max_retries": 1,
+      "skip_if_exists": ["src/igrf/igrf.py", "src/igrf/coefficients.py", "tests/test_igrf.py"],
+      "depends_on": []
+    },
+    {
+      "id": "coords",
+      "task": "implement_code",
+      "request": "Implement the coordinate transform module src/coords/transforms.py. Include: (1) GSM↔GEO rotation matrices parameterized by UT date/time (dipole tilt angle computation). (2) GSE↔GEO and SM↔GEO transforms. (3) Convenience functions to convert positions and field vectors between frames. (4) tests/test_coords.py with round-trip accuracy tests (forward+inverse < 1e-10 relative error) and comparison against known dipole tilt values. Cite Hapgood (1992) Space Science Reviews for the rotation matrix definitions. Do NOT fabricate reference values — use only cited spot-checks.",
+      "test_cmd": ".venv/bin/python -m pytest tests/test_coords.py -v",
+      "max_retries": 1,
+      "skip_if_exists": ["src/coords/transforms.py", "tests/test_coords.py"],
+      "depends_on": []
+    },
+    {
+      "id": "t96_cpu",
+      "task": "implement_code",
+      "request": "Implement a CPU reference for the T96 Tsyganenko magnetospheric field model in src/tsyganenko/t96.py. The module should: (1) Accept solar wind parameters (Pdyn, IMF By, IMF Bz, Dst) and evaluate the external field at arbitrary GSM positions. (2) Decompose into ring current, tail current, magnetopause, and interconnection terms. (3) Sum with IGRF internal field to give the total field. (4) Include tests/test_t96.py with physics sanity checks (field should be dipole-like near Earth, compressed on dayside, stretched on nightside). Do NOT fabricate Tsyganenko coefficients — reference Tsyganenko (1995) J. Geophys. Res. 100(A4) and implement the analytical expressions. For internal parameters, provide a tools/fetch_t96_params.py stub that documents where the data comes from. Follow AGENT.md Scientific Data Rule.",
+      "test_cmd": ".venv/bin/python -m pytest tests/test_t96.py -v",
+      "max_retries": 1,
+      "depends_on": ["igrf_cpu", "coords"]
+    },
+    {
+      "id": "tracer_cpu",
+      "task": "implement_code",
+      "request": "Implement the CPU field line tracer in src/tracer/tracer.py. The module should: (1) Trace magnetic field lines via RK45 adaptive integration of dr/ds = B/|B|. (2) Accept a field evaluation callable (IGRF, T96, or combined). (3) Support configurable seed points, step-size bounds, max steps, and inner/outer boundaries. (4) Return traced trajectories as arrays. (5) Include tests/test_tracer.py: trace field lines in a pure dipole field and verify they close (latitude round-trip error < 0.1 degrees). Use the analytical dipole field B_r = -2M cos(theta)/r^3, B_theta = -M sin(theta)/r^3 as the test field — do NOT call IGRF for the dipole test.",
+      "test_cmd": ".venv/bin/python -m pytest tests/test_tracer.py -v",
+      "max_retries": 1,
+      "depends_on": ["igrf_cpu", "coords"]
+    },
+    {
+      "id": "ingest",
+      "task": "implement_code",
+      "request": "Implement the data ingestion service in src/ingest/. (1) src/ingest/fetcher.py — async HTTP fetcher for NOAA DSCOVR real-time solar wind JSON (https://services.swpc.noaa.gov/products/solar-wind/plasma-1-day.json and mag-1-day.json). (2) src/ingest/params.py — SolarWindParams dataclass with Pdyn, IMF By/Bz, Dst derivation logic. (3) src/ingest/cache.py — simple file-based JSON cache with staleness tracking. (4) tests/test_ingest.py — unit tests with mocked HTTP responses (do NOT hit real endpoints in tests). Include a validation section.",
+      "test_cmd": ".venv/bin/python -m pytest tests/test_ingest.py -v",
+      "max_retries": 1,
+      "depends_on": []
+    }
+  ]
+}

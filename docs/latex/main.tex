@@ -1,0 +1,96 @@
+% docs/latex/main.tex
+%
+% GPU-Accelerated Tsyganenko Magnetosphere Simulation — Technical Report
+%
+% Build:
+%   cd docs/latex
+%   make
+%
+\documentclass[11pt]{article}
+
+% ---------- Packages ----------
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+
+\usepackage{lmodern}
+\usepackage{microtype}
+
+\usepackage{geometry}
+\geometry{margin=1in}
+
+\usepackage{amsmath, amssymb, amsfonts}
+\usepackage{mathtools}
+
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{longtable}
+
+\usepackage[hidelinks]{hyperref}
+\usepackage[nameinlink,capitalise,noabbrev]{cleveref}
+
+\usepackage[numbers,sort&compress]{natbib}
+
+% ---------- Metadata ----------
+\title{GPU-Accelerated Tsyganenko Magnetospheric Field Simulation\\Technical Report}
+\author{Repository: \texttt{tsyganenko}}
+\date{\today}
+
+% ---------- Convenience macros ----------
+\newcommand{\Ree}{R_E}
+\newcommand{\GSM}{\mathrm{GSM}}
+\newcommand{\nT}{\mathrm{nT}}
+
+\begin{document}
+
+% ---------- Title page ----------
+\begin{titlepage}
+  \centering
+  \vspace*{1.5cm}
+  {\LARGE GPU-Accelerated Tsyganenko Magnetospheric Field Simulation\par}
+  \vspace{0.5cm}
+  {\Large Technical Report\par}
+  \vspace{1.0cm}
+  {\large Repository: \texttt{tsyganenko}\par}
+  \vspace{0.25cm}
+  {\large \today\par}
+  \vfill
+
+  \begin{minipage}{0.9\textwidth}
+  \textbf{Abstract.}
+  This PDF report is the LaTeX-compiled technical companion to the repository's
+  web-served scientific documentation. It is organized into theory chapters
+  (Tsyganenko external field models, IGRF internal field, coordinate systems,
+  boundary surfaces, and field-line tracing), implementation chapters (GPU
+  architecture, data pipeline, visualization, and performance), and a verification
+  summary. In the current pass, chapters are intentionally minimal stubs that
+  point to the corresponding full Markdown white papers under \texttt{docs/}.
+  \end{minipage}
+
+  \vfill
+\end{titlepage}
+
+\tableofcontents
+\newpage
+
+% ---------- Chapters (stubs for now) ----------
+\input{chapters/01_introduction.tex}
+\input{chapters/02_tsyganenko_models.tex}
+\input{chapters/03_igrf.tex}
+\input{chapters/04_coordinates.tex}
+\input{chapters/05_boundaries.tex}
+\input{chapters/06_field_line_tracing.tex}
+
+\input{chapters/07_gpu_architecture.tex}
+\input{chapters/08_data_pipeline.tex}
+\input{chapters/09_visualization.tex}
+\input{chapters/10_performance.tex}
+
+\input{chapters/11_verification_summary.tex}
+
+% ---------- Bibliography ----------
+\newpage
+\bibliographystyle{unsrtnat}
+\bibliography{references}
+
+\end{document}

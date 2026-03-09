@@ -1,0 +1,25 @@
+from __future__ import annotations
+
+import math
+from datetime import datetime, timezone
+
+from src.coords.geo_gsm import dipole_tilt_rad
+
+
+def test_dipole_tilt_summer_positive():
+    dt = datetime(2020, 6, 21, 0, 0, 0, tzinfo=timezone.utc)
+    psi = dipole_tilt_rad(dt)
+    assert psi > 0.0, f"Expected positive tilt at summer solstice, got {math.degrees(psi):.2f}°"
+
+
+def test_dipole_tilt_winter_negative():
+    dt = datetime(2020, 12, 21, 0, 0, 0, tzinfo=timezone.utc)
+    psi = dipole_tilt_rad(dt)
+    assert psi < 0.0, f"Expected negative tilt at winter solstice, got {math.degrees(psi):.2f}°"
+
+
+def test_dipole_tilt_magnitude_reasonable():
+    dt = datetime(2020, 6, 21, 12, 0, 0, tzinfo=timezone.utc)
+    psi = dipole_tilt_rad(dt)
+    psi_deg = math.degrees(abs(psi))
+    assert 10.0 < psi_deg < 40.0, f"|ψ| = {psi_deg:.2f}° out of expected range [10°, 40°]"

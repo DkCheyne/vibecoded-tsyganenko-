@@ -1,0 +1,15 @@
+% docs/latex/chapters/06_field_line_tracing.tex
+\section{Field Line Tracing}
+
+Field lines are computed as integral curves tangent to the magnetic field.
+Numerically, the repository uses adaptive explicit Runge--Kutta methods (RK45)
+for robust tracing across large spatial domains, with termination at inner and
+outer boundaries. The theoretical and numerical details are documented in the
+field-line tracing white paper.
+
+\subsection{Stub status}
+
+For the full research-grade derivation and numerical method specification, see:
+\begin{quote}
+\texttt{docs/theory/field\_line\_tracing.md}
+\end{quote}

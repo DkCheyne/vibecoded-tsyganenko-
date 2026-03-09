@@ -1,0 +1,62 @@
+{
+  "name": "Phase 3: Implementation Docs + LaTeX Report",
+  "description": "Write the 4 implementation white papers and assemble the LaTeX technical report per project_spec.md §8.2.",
+  "phases": [
+    {
+      "id": "impl_gpu_arch",
+      "task": "doc_spec",
+      "request": "Write the implementation white paper: docs/impl/gpu_architecture.md. Minimum 250 lines. Structure: (1) Overview — why GPU acceleration for magnetospheric field evaluation. (2) Hardware target — AMD Radeon RX 9070 XT, ROCm 7.2, WSL2. (3) PyTorch as GPU backend — why not CUDA/CuPy (AMD incompatibility), how torch.cuda maps to HIP. (4) Backend abstraction pattern — the xp dispatch pattern from GPU_IGRF, automatic CPU fallback. (5) CPU→GPU→CPU pipeline — what stays on CPU (Legendre recurrence), what goes to GPU (parallel field evaluation over many points). (6) Memory management — chunking large inputs (default 100k points), dtype=float64 everywhere. (7) Performance expectations — speedup over NumPy for N>10k points. (8) Code examples showing the pattern (pseudocode referencing actual module paths). (9) Bibliography: cite PyTorch ROCm docs, AMD ROCm documentation.",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": []
+    },
+    {
+      "id": "impl_data_pipeline",
+      "task": "doc_spec",
+      "request": "Write the implementation white paper: docs/impl/data_pipeline.md. Minimum 200 lines. Structure: (1) Data sources — NOAA DSCOVR real-time JSON endpoints (plasma, mag), Kyoto WDC Dst, NASA OMNI historical. (2) Ingestion flow — async HTTP fetch → parse → derive parameters → cache. (3) Parameter derivation — Pdyn from density+velocity, IMF components, Dst. (4) Caching strategy — JSON file cache with staleness tracking, configurable TTL. (5) Failover — what happens when endpoints are down (use cached, use defaults, warn). (6) Data flow diagram (ASCII art or described). (7) API: SolarWindParams dataclass fields and their units. (8) Validation commands.",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": []
+    },
+    {
+      "id": "impl_visualization",
+      "task": "doc_spec",
+      "request": "Write the implementation white paper: docs/impl/visualization.md. Minimum 200 lines. Structure: (1) Architecture — FastAPI backend + WebGPU/Three.js frontend via WebSocket. (2) Geometry pipeline — field line traces → line segments → GPU vertex buffers. (3) Binary protocol — how trace data is serialized for WebSocket transfer. (4) Rendering — Three.js scene setup, camera, lighting, tube geometry for field lines. (5) Interactivity — parameter sliders (Pdyn, IMF, Dst), real-time re-tracing. (6) Color mapping — field magnitude to color, open vs closed field lines. (7) Performance — WebGPU vs WebGL2 fallback, target frame rate. (8) Future: stereoscopic VR, time animation.",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": []
+    },
+    {
+      "id": "impl_performance",
+      "task": "doc_spec",
+      "request": "Write the implementation white paper: docs/impl/performance.md. Minimum 150 lines. Structure: (1) Benchmark methodology — what is timed, how many runs, warm-up. (2) Expected bottlenecks — field evaluation per point, trace integration steps, data transfer. (3) Scaling analysis — how does runtime scale with number of field lines, number of trace points, spherical harmonic order. (4) CPU vs GPU expected crossover point. (5) Memory budget — GPU VRAM usage estimates for typical workloads. (6) Optimization roadmap — what to optimize first. (7) Benchmark commands and expected output format. This document can use placeholder tables marked [TO BE FILLED] for actual timing numbers that require running benchmarks.",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": []
+    },
+    {
+      "id": "bibliography",
+      "task": "research",
+      "request": "Create two bibliography files. (1) docs/references.md — a Markdown bibliography with all references used across the theory, implementation, and verification documents. Use standard format: Author(s) (Year). Title. Journal Volume:Pages. DOI. Minimum references to include: Tsyganenko (1989), Tsyganenko (1995), Tsyganenko (2002), Tsyganenko & Sitnov (2005), Shue et al. (1998), Fairfield (1971), Mead & Fairfield (1975), Alken et al. (2021), Hapgood (1992), Russell (1971), Winch et al. (2005), Dormand & Prince (1980). (2) docs/latex/references.bib — the same references in BibTeX format. Include DOIs where available. Do NOT fabricate DOIs — if unsure, omit the DOI field and note it.",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": []
+    },
+    {
+      "id": "latex_report",
+      "task": "doc_spec",
+      "request": "Create the LaTeX technical report skeleton that compiles into a PDF. Files to create: (1) docs/latex/main.tex — master document using \\documentclass{article}, \\input for each chapter, bibliography via BibTeX. Include: title page, abstract, table of contents, chapters for each theory topic (Tsyganenko models, IGRF, field line tracing, coordinates, boundaries), implementation chapters (GPU architecture, data pipeline, visualization, performance), verification summary, bibliography. (2) docs/latex/Makefile — build with 'make' using pdflatex + bibtex (or latexmk if available). (3) For each chapter, create a stub .tex file under docs/latex/chapters/ that \\input's content or says 'See docs/theory/X.md for the full content — this chapter will be expanded in a future pass.' The report should compile without errors even if chapters are stubs. Include the references.bib created in the bibliography phase.",
+      "max_retries": 1,
+      "review": false,
+      "depends_on": ["bibliography"]
+    },
+    {
+      "id": "docs_index",
+      "task": "doc_spec",
+      "request": "Update all the index files to link to the actual documents that now exist. Files to update: (1) docs/theory/index.md — list and link all 5 theory white papers with one-line descriptions. (2) docs/impl/index.md — list and link all 4 implementation white papers. (3) docs/verification/index.md — list and link all verification reports. (4) docs/README.md — project documentation overview linking to all subsections. (5) docs/architecture/index.md — link to the ADR and decisions docs. Each index should have a brief intro paragraph explaining the section's purpose.",
+      "max_retries": 1,
+      "review": false,
+      "depends_on": ["latex_report"]
+    }
+  ]
+}

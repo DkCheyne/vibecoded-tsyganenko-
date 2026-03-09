@@ -1,0 +1,51 @@
+{
+  "name": "Phase 1: Integration Fixes",
+  "description": "Resolve broken imports, duplicate modules, missing classes, and dependency issues left by overlapping agent runs.",
+  "phases": [
+    {
+      "id": "fix_tsyparams",
+      "task": "implement_code",
+      "request": "The file src/tsyganenko/params.py is currently EMPTY (docstring only). Multiple modules and tests import TsyParams from it and fail. Fix this by implementing the TsyParams dataclass in src/tsyganenko/params.py. It must have fields: pdyn (float, solar wind dynamic pressure nPa), dst (float, Dst index nT), by_imf (float, IMF By nT), bz_imf (float, IMF Bz nT), dipole_tilt (float, radians, default 0.0). Check src/tsyganenko/t96.py to see exactly how TsyParams is used and make the class match. Also check tests/test_t96.py, tests/test_t96_sign_conventions.py, and tests/test_tsyganenko.py for what they import. Do NOT rewrite t96.py or the test files — only create/fix params.py to satisfy the existing imports. Output only the FILE block for src/tsyganenko/params.py.",
+      "test_cmd": ".venv/bin/python -m pytest tests/test_t96.py tests/test_t96_sign_conventions.py tests/test_tsyganenko.py -v",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": []
+    },
+    {
+      "id": "fix_igrf_duplicates",
+      "task": "refactor",
+      "request": "The src/igrf/ directory has duplicate conflicting implementations. The CANONICAL working modules are: igrf.py (field evaluation), coefficients.py (parser), and legendre.py (Schmidt quasi-normalized Legendre). These have PASSING tests in test_igrf.py. The BROKEN duplicates are: core.py (imports 'compute_legendre' which doesn't exist — legendre.py exports 'schmidt_legendre'), model.py, parser.py, loader.py, downloader.py. Also test_igrf_coords.py imports '_cartesian_to_spherical' from core.py which doesn't exist. Fix this: (1) DELETE the content of core.py, model.py, parser.py, loader.py — replace each with a compatibility shim that re-exports from the canonical modules (igrf.py, coefficients.py). For example core.py should just do 'from .igrf import *'. (2) In legendre.py, add an alias: compute_legendre = schmidt_legendre. (3) Fix test_igrf_coords.py to either import from the correct module or skip if the function doesn't exist. (4) Update src/igrf/__init__.py to export the canonical public API. Do NOT modify igrf.py, coefficients.py, or test_igrf.py — they are working. Run test_igrf.py AND test_igrf_coords.py AND test_igrf_and_params.py to verify nothing broke.",
+      "test_cmd": ".venv/bin/python -m pytest tests/test_igrf.py tests/test_igrf_coords.py tests/test_igrf_and_params.py -v",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": []
+    },
+    {
+      "id": "fix_ingest_deps",
+      "task": "implement_code",
+      "request": "src/ingest/cache.py imports aiosqlite which is not installed. The project_spec says to use a SIMPLE file-based JSON cache, not SQLite. Rewrite src/ingest/cache.py to use a file-based JSON cache with staleness tracking (no external dependencies beyond stdlib + aiofiles which is already available, or just use synchronous file I/O). The cache should: store JSON blobs keyed by name, track timestamps, report staleness. Keep the same public API that tests/test_ingest.py expects — check that file first to see what class name and methods it imports. Also fix src/coords/geo_gsm.py which references undefined constants _DIPOLE_COLAT_RAD and _DIPOLE_ELON_RAD — define them (IGRF-13 dipole: colatitude ~9.41°, east longitude ~287.37° per Alken et al. 2021). Run tests to verify.",
+      "test_cmd": ".venv/bin/python -m pytest tests/test_ingest.py tests/test_coords.py -v",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": []
+    },
+    {
+      "id": "fix_coords_tilt",
+      "task": "implement_code",
+      "request": "tests/test_coords.py has 1 failing test: test_tilt_negative_at_december_solstice expects the dipole tilt angle to be negative at December solstice but gets +3.82°. The dipole tilt IS negative at December solstice in the northern hemisphere convention. Check src/coords/transforms.py — the dipole_tilt() function likely has a sign error or is computing the tilt angle with the wrong convention. The tilt angle ψ is defined as the angle between the dipole axis and the GSM Z-axis. At December solstice (Earth's north pole tilted away from Sun), ψ should be ~ -23° to -34° depending on UT. Fix the implementation in transforms.py, not the test. Reference: Hapgood (1992) Space Sci Rev 61:1-2. Only output FILE blocks for files you change.",
+      "test_cmd": ".venv/bin/python -m pytest tests/test_coords.py -v",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": ["fix_igrf_duplicates"]
+    },
+    {
+      "id": "full_integration_check",
+      "task": "verification",
+      "request": "Run the FULL test suite: .venv/bin/python -m pytest tests/ -v. Examine any remaining failures. For each failure, determine if the bug is in the test or the implementation (check the physics from first principles). Output FILE blocks to fix ALL remaining failures. Do not skip or delete tests — fix the root cause. Output a brief summary of what was wrong and what you fixed.",
+      "test_cmd": ".venv/bin/python -m pytest tests/ -v",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": ["fix_tsyparams", "fix_igrf_duplicates", "fix_ingest_deps", "fix_coords_tilt"]
+    }
+  ]
+}

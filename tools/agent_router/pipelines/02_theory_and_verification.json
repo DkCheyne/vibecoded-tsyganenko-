@@ -1,0 +1,78 @@
+{
+  "name": "Phase 2: Theory White Papers + Verification Reports",
+  "description": "Write the 5 theory documents and 5 verification reports specified in project_spec.md §8.2.",
+  "phases": [
+    {
+      "id": "theory_tsyganenko",
+      "task": "doc_spec",
+      "request": "Write the theory white paper: docs/theory/tsyganenko_models.md. This is a research-grade document (minimum 300 lines) covering the mathematical formulation of the Tsyganenko T96 model. Structure: (1) Notation table defining all symbols. (2) Introduction — why empirical models, what T96 captures. (3) Current systems — ring current, cross-tail current sheet, magnetopause Chapman-Ferraro currents, Region 1 field-aligned currents, interconnection field. (4) Mathematical formulation of each module with numbered equations in LaTeX math ($...$). (5) Parameterization by solar wind (Pdyn, IMF By, Bz, Dst). (6) Shue (1998) magnetopause model. (7) Limitations and comparison to T89/TS04. (8) Bibliography with full citations: Tsyganenko (1995) JGR 100(A4):5599, Tsyganenko (2002) JGR 107(A8), Shue et al. (1998) JGR 103(A8):17691. Every equation MUST cite its source paper and equation number. Do NOT guess coefficients — state where they come from and reference the Fortran source at https://geo.phys.spbu.ru/~tsyganenko/modeling.html.",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": []
+    },
+    {
+      "id": "theory_igrf",
+      "task": "doc_spec",
+      "request": "Write the theory white paper: docs/theory/igrf.md. Research-grade document (minimum 300 lines) covering the IGRF-13/14 internal field model. Structure: (1) Notation table. (2) Spherical harmonic expansion of the scalar potential V(r,θ,φ). (3) Gauss coefficients g_n^m, h_n^m and their time dependence (secular variation). (4) Derivation of B_r, B_θ, B_φ from V. (5) Schmidt quasi-normalized associated Legendre functions — recursion relations, numerical stability. (6) Conversion from spherical (r,θ,φ) to Cartesian GEO. (7) Truncation order and accuracy. (8) GPU parallelization strategy — which operations parallelize over points vs require sequential recurrence. (9) Bibliography: Alken et al. (2021) Earth Planets Space 73:49, Winch et al. (2005) Geophys J Int 160:735. Every equation must cite its source.",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": []
+    },
+    {
+      "id": "theory_tracing",
+      "task": "doc_spec",
+      "request": "Write the theory white paper: docs/theory/field_line_tracing.md. Research-grade document (minimum 250 lines). Structure: (1) Notation table. (2) The field line equation dr/ds = B̂ and its geometric meaning. (3) RK45 (Dormand-Prince) adaptive step-size integration — Butcher tableau, embedded error estimate, step rejection/acceptance. (4) Error control strategy: per-step vs accumulated. (5) Termination criteria — inner boundary (ionosphere ~1 Re), outer boundary (~25 Re), max steps. (6) Seed point generation strategies (equatorial grid, latitude shells). (7) GPU parallelization — each field line is independent, batch integration. (8) Conservation tests — closed dipole field lines as verification. (9) Bibliography: Dormand & Prince (1980) J Comp Appl Math 6:19, Tsyganenko (2002) JGR 107(A8). Cite equation sources.",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": []
+    },
+    {
+      "id": "theory_coords",
+      "task": "doc_spec",
+      "request": "Write the theory white paper: docs/theory/coordinates.md. Research-grade document (minimum 250 lines). Structure: (1) Notation table. (2) GEO (geographic) frame definition. (3) GSE (geocentric solar ecliptic). (4) GSM (geocentric solar magnetospheric) — why this is the natural frame for magnetospheric physics. (5) SM (solar magnetic). (6) Rotation matrices between frames — explicit 3x3 matrices with elements defined. (7) Dipole tilt angle ψ — definition, computation from UT and dipole axis orientation, range ±34.5°. (8) Time-dependent quantities — Sun direction (ecliptic longitude), dipole axis precession. (9) Implementation notes — rotation composition, numerical precision. (10) Bibliography: Hapgood (1992) Space Sci Rev 61:1, Russell (1971) Cosmic Electrodynamics 2:184. Every rotation matrix must cite Hapgood (1992) table/equation number.",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": []
+    },
+    {
+      "id": "theory_boundaries",
+      "task": "doc_spec",
+      "request": "Write the theory white paper: docs/theory/boundaries.md. Research-grade document (minimum 200 lines). Structure: (1) Notation table. (2) Magnetopause — pressure balance concept, Shue et al. (1998) model r = r0 * (2/(1+cos θ))^α with r0 and α parameterized by Bz_IMF and Pdyn. (3) Magnetopause normal field — why it matters for open/closed topology. (4) Bow shock — Fairfield (1971) model, stand-off distance scaling. (5) Open vs closed field line classification. (6) Implementation: how the tracer uses boundaries for termination. (7) Bibliography: Shue et al. (1998) JGR 103(A8):17691, Fairfield (1971) JGR 76:6700. Equations must cite sources.",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": []
+    },
+    {
+      "id": "verify_igrf",
+      "task": "verification",
+      "request": "Write the verification report: docs/verification/igrf_verification.md. An existing draft exists — replace it entirely with a complete report. Structure: (1) Module under test and version. (2) Reference data source (IAGA published test values — cite URL https://www.ngdc.noaa.gov/IAGA/vmod/igrf13synthetics.txt). (3) Test methodology — which test functions in tests/test_igrf.py exercise which requirements. (4) Results table — for each test point show (r, θ, φ, year, expected Br/Bθ/Bφ, computed, absolute error, relative error). Use the ACTUAL values from running the tests, or describe the format if you cannot run them. (5) Max error summary. (6) Pass/fail criteria (< 1 nT absolute error for N≤13). (7) Validation command: .venv/bin/python -m pytest tests/test_igrf.py -v. (8) Known limitations. Must be minimum 150 lines of substantive content.",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": ["theory_igrf"]
+    },
+    {
+      "id": "verify_coords",
+      "task": "verification",
+      "request": "Write the verification report: docs/verification/coords_verification.md. Structure: (1) Module under test. (2) Test methodology — round-trip transforms (GEO→GSM→GEO), dipole tilt validation, known epoch checks. (3) Results — error magnitudes from tests/test_coords.py. (4) Reference values and their sources. (5) Pass/fail criteria. (6) Validation command. (7) Known limitations. Minimum 100 lines.",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": ["theory_coords"]
+    },
+    {
+      "id": "verify_t96",
+      "task": "verification",
+      "request": "Write the verification report: docs/verification/t96_verification.md. Structure: (1) Module under test. (2) Physics sanity checks — dipole-like near Earth, dayside compression, nightside stretching, Dst response, pressure response. (3) Test methodology mapping to tests/test_t96.py. (4) Expected vs actual behavior for each test category. (5) Comparison notes against Fortran geopack (qualitative if quantitative data not available — state this explicitly). (6) Pass/fail criteria. (7) Validation command. (8) Known limitations (this is a structural approximation, not the full T96 with fitted coefficients). Minimum 120 lines.",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": ["theory_tsyganenko"]
+    },
+    {
+      "id": "verify_tracer",
+      "task": "verification",
+      "request": "Write the verification report: docs/verification/tracer_verification.md. Structure: (1) Module under test. (2) Analytical dipole test — trace from seed latitude, verify return to conjugate point, latitude round-trip error. (3) Adaptive step-size behavior — do steps shrink near the surface where curvature is high? (4) Boundary termination tests. (5) Conservation — does the tracer conserve ds along the field line? (6) Test methodology mapping to tests/test_tracer.py. (7) Validation command. (8) Known limitations. Minimum 120 lines.",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": ["theory_tracing"]
+    }
+  ]
+}

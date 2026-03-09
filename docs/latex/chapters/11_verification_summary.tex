@@ -1,0 +1,26 @@
+% docs/latex/chapters/11_verification_summary.tex
+\section{Verification Summary}
+
+This chapter will summarize verification artifacts for each module (coordinates,
+IGRF, Tsyganenko external field, tracer, and end-to-end integration), including
+comparisons against authoritative reference implementations and published test
+vectors \citep{Alken2021,Tsyganenko1995}.
+
+\subsection{Stub status}
+
+For verification reports and test artifacts, see:
+\begin{quote}
+\texttt{docs/verification/}
+\end{quote}
+
+\subsection{Validation (how to build this PDF)}
+
+To validate that the LaTeX report compiles:
+\begin{verbatim}
+cd docs/latex
+make
+\end{verbatim}
+
+The expected output is \texttt{docs/latex/main.pdf}. If \texttt{latexmk} is
+installed, the Makefile will use it; otherwise it will fall back to
+\texttt{pdflatex} + \texttt{bibtex}.

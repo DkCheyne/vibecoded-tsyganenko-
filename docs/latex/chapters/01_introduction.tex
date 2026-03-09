@@ -1,0 +1,31 @@
+% docs/latex/chapters/01_introduction.tex
+\section{Introduction}
+
+This technical report is the LaTeX/PDF counterpart to the repository's web-served
+documentation under \texttt{docs/}. The simulation targets real-time evaluation
+of empirical magnetospheric magnetic field models in the Tsyganenko family
+\citep{Tsyganenko1989,Tsyganenko1995,TsyganenkoSitnov2005}, combined with an
+internal field model (IGRF) \citep{Alken2021}, and GPU-parallel field-line
+tracing for visualization and analysis.
+
+\subsection{Scope and current status}
+
+In this pass, each chapter is a compilation-safe stub that points to the
+corresponding full Markdown white paper. The intent is to provide a stable PDF
+build target (for CI and distribution) while the full LaTeX content is migrated.
+
+\subsection{Primary coordinate frame and units}
+
+The primary coordinate frame for magnetospheric physics in this repository is
+GSM \citep{Russell1971,Hapgood1992}. Distances are expressed in Earth radii
+($\Ree$) and magnetic field in nanotesla (nT). Angles are treated as radians in
+computation; degrees may appear in tables for readability.
+
+\subsection{Where to find the full content}
+
+See:
+\begin{itemize}
+  \item \texttt{docs/theory/tsyganenko\_models.md}
+  \item \texttt{docs/theory/igrf.md}
+  \item \texttt{docs/theory/field\_line\_tracing.md}
+\end{itemize}

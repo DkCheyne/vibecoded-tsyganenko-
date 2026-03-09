@@ -1,0 +1,58 @@
+{
+  "models": {
+    "openai": {
+      "model": "gpt-5.2",
+      "base_url": "https://api.openai.com/v1"
+    },
+    "anthropic": {
+      "model": "claude-sonnet-4-6",
+      "base_url": "https://api.anthropic.com/v1",
+      "anthropic_version": "2023-06-01"
+    }
+  },
+
+  "defaults": {
+    "temperature": 0.15,
+    "openai": { "max_output_tokens": 16000 },
+    "anthropic": { "max_tokens": 16000 }
+  },
+
+  "routing": {
+    "doc_spec": "openai",
+    "research": "openai",
+    "verification": "openai",
+    "architecture": "openai",
+
+    "implement_code": "anthropic",
+    "gpu_kernels": "anthropic",
+    "viz": "anthropic",
+    "refactor": "anthropic",
+    "deep_debug": "anthropic"
+  },
+
+  "roles": {
+    "reviewer": {
+      "enabled": true,
+      "provider": "openai",
+      "model": "gpt-5.2",
+      "_comment": "Use a DIFFERENT provider than the generator to get diverse reasoning. If generator is anthropic, reviewer should be openai, and vice versa."
+    },
+    "fixer": {
+      "provider": "auto",
+      "model": null,
+      "_comment": "null = same as generator. Set explicitly to use a different model for fix attempts."
+    }
+  },
+
+  "context": {
+    "default_globs": [
+      "AGENT.md",
+      "project_spec.md",
+      "docs/dev/HANDOFF_TEMPLATE.md",
+      "docs/theory/**/*.md",
+      "src/**/*.py",
+      "tests/**/*.py",
+      "bench/**/*.py"
+    ]
+  }
+}
