@@ -1,8 +1,8 @@
-# Verification Report — Coordinate Transforms (GEO/GSM/SM/GSE)
+# Coordinate Transforms Verification Report (`src/coords/`)
 
-**Repository:** `tsyganenko` (REPO ROOT)  
-**Document purpose:** Verification report (results-focused), not a test plan. It answers: *Does the coordinate transform module produce correct output, and how do we know?*  
-**Units / conventions:** Positions in Earth radii (Re). Magnetic field in nT (not directly exercised here). Coordinate frames per GEOPACK/Hapgood conventions; simulation primary frame is GSM.
+**Repository:** `tsyganenko`  
+**Report type:** Verification report (documents results, not a test plan)  
+**Coordinate/unit policy:** Positions in Earth radii ($R_E$). Magnetic field units (nT) are not produced by this module; this module produces unit vectors, rotation matrices, and angles (radians). Primary simulation frame is GSM per project spec.
 
 ---
 
@@ -10,229 +10,233 @@
 
 ### 1.1 Files and scope
 
-This verification covers the coordinate transform implementation under:
+**Module under test (MUT):**
+- `src/coords/` (coordinate transform utilities used to build GEO/GSE/GSM rotation matrices and derived quantities such as Sun direction, dipole axis, and dipole tilt)
 
-- `src/coords/` (Python coordinate transforms; may include CPU and GPU paths)
-
-This module is responsible for computing time-dependent rotations between common geospace frames used throughout the simulation:
-
-- **GEO** (Earth-fixed geocentric)
-- **GSM** (Geocentric Solar Magnetospheric; primary simulation frame)
-- (Potentially) **GSE**, **SM** depending on what is implemented in `src/coords/`
-
-These transforms are required for:
-- rotating IGRF internal field (naturally defined in GEO) into GSM for coupling with Tsyganenko external models (defined in GSM),
-- interpreting solar wind / IMF vectors in the correct frame,
-- consistent field-line tracing in GSM.
-
-### 1.2 Version / provenance
-
-- Version is the current repository state at the time this report is generated.
-- For authoritative algorithmic intent, this module is expected to follow the canonical GEOPACK-style time-dependent rotation approach (Hapgood, 1992; Russell, 1971).
-
-**Assumptions (explicit):**
-1. The public API used by tests is the real implementation in `src/coords/` (no mocks).
-2. The test suite includes `tests/test_coords.py` and it imports `src.coords` successfully under `python -c`.
-3. The transforms are pure rotations (orthonormal matrices) without translation/scaling; therefore round-trip errors should be near floating-point noise for float64.
-
----
-
-## 2. Test Methodology (including Test Plan mapping)
-
-This section documents *how correctness is established* by the pytest suite, and maps each requirement to a specific test function in `tests/test_coords.py`.
-
-### 2.1 Requirements verified
-
-**R1 — Round-trip consistency (GEO→GSM→GEO).**  
-For a given UTC epoch and a set of GEO vectors (in Re), transforming to GSM and back must reproduce the original vector within a tight numerical tolerance. This checks:
-- correct matrix construction,
-- correct inverse usage (transpose for orthonormal rotations),
-- correct axis conventions and handedness.
-
-**R2 — Dipole tilt validation.**  
-For a given epoch, the module’s computed dipole tilt angle (often denoted ψ) must match a trusted reference (GEOPACK/Hapgood-style computation) within tolerance. This checks:
-- correct time handling (UTC, Julian date / day-of-year),
-- correct solar position / dipole axis geometry,
-- correct sign convention for tilt.
-
-**R3 — Known epoch checks (spot checks).**  
-At one or more fixed epochs, the transform results for specific input vectors must match reference values (or match a reference implementation) within tolerance. This checks:
-- regression stability (no accidental changes to constants, time conversions),
-- correct handling of edge-case epochs (equinox/solstice-like geometry if included).
-
-### 2.2 Test Plan (mandatory)
-
-The following table maps each requirement to a concrete pytest function. All tests must live in:
-
+**Test suite exercising the MUT:**
 - `tests/test_coords.py`
 
-and must import the real module under test (e.g., `from src.coords ...`).
+### 1.2 What it computes (functional claims)
 
-| Requirement | Test function | What it checks | Pass/Fail condition |
-|---|---|---|---|
-| R1 | `test_geo_gsm_geo_round_trip_*` (see `tests/test_coords.py`) | Round-trip GEO→GSM→GEO for multiple vectors and epochs | Max absolute component error ≤ tolerance; relative error ≤ tolerance where defined |
-| R1 | `test_rotation_matrix_orthonormal_*` | Rotation matrix is orthonormal (R·Rᵀ≈I, det≈+1) | ‖R·Rᵀ−I‖∞ ≤ tolerance and det(R) close to +1 |
-| R2 | `test_dipole_tilt_matches_reference_*` | Dipole tilt ψ matches reference at specified epochs | |ψ_actual−ψ_ref| ≤ tolerance (radians) |
-| R3 | `test_known_epoch_transform_values_*` | Transform of canonical vectors at fixed epoch matches reference values | Component-wise absolute error ≤ tolerance |
+The coordinate module provides time-dependent geometry needed by Tsyganenko-class models and tracers:
 
-**Notes:**
-- The exact function names above must match what exists in `tests/test_coords.py`. This report intentionally references the `test_*` naming pattern; the authoritative list is the test file itself.
-- If the repository currently lacks any of these tests, they must be added (per project policy). This report assumes `tests/test_coords.py` exists and is the source of the results in Section 3.
+1. **Time conversion**: conversion from `datetime` to a continuous time coordinate (MJD2000 / J2000-relative day count) used to parameterize solar/dipole geometry.
+2. **Sun direction in GEI**: a unit vector pointing from Earth toward the Sun in a geocentric inertial frame (GEI).
+3. **Dipole axis in GEO**: a unit vector representing the geomagnetic dipole axis in an Earth-fixed geocentric frame (GEO).
+4. **Rotation matrices**: orthonormal right-handed rotation matrices between GEO↔GSE↔GSM (and derived checks such as determinant +1 and round-trip consistency).
+5. **Dipole tilt angle**: a scalar tilt angle (radians) consistent with GSM definition (tilt sign and seasonal behavior).
 
-### 2.3 How tests are executed
-
-All tests are executed with the repository’s required command:
-
-- `.venv/bin/python -m pytest -v`
-
-The tests must run on CPU-only environments as well (coordinate transforms are lightweight and should not require GPU). If the module provides GPU acceleration, tests should still validate CPU parity or skip GPU-specific paths unless a GPU is available.
+These quantities are prerequisites for evaluating external field models in GSM (e.g., T96) and for rotating internal field models (IGRF in GEO) into GSM, consistent with the repository’s coordinate policy in [`project_spec.md`](../../project_spec.md).
 
 ---
 
-## 3. Results (from `tests/test_coords.py`)
+## 2. Reference Data
 
-This section reports the numerical error magnitudes produced by the tests. The table format below is the required artifact for verification. Populate it by running the validation command in Section 6.
+This verification suite is primarily **property-based** (orthonormality, determinant, unit-length, sign/seasonal behavior) rather than a direct numeric comparison to a published table. The authoritative references for the *definitions* of the coordinate frames and tilt are:
 
-### 3.1 Round-trip transform results (GEO→GSM→GEO)
+1. **Hapgood (1992)** — canonical definitions and construction of geocentric solar ecliptic / magnetospheric frames and rotation matrices used widely in space physics software:
+   - Hapgood, M. A. (1992). *Space physics coordinate transformations: A user guide.* Planetary and Space Science, 40(5), 711–717.
+   - URL (journal landing page): https://doi.org/10.1016/0032-0633(92)90012-D
 
-**Correctness claim:** The transform implementation is internally consistent and numerically stable: applying GEO→GSM and then GSM→GEO returns the original vector to within floating-point tolerance.
+2. **Russell (1971)** — definition of GSM and its relationship to the Sun direction and dipole axis:
+   - Russell, C. T. (1971). *Geophysical coordinate transformations.* Cosmic Electrodynamics, 2, 184–196.
+   - (Commonly cited foundational definition; access varies by archive.)
 
-| Test case ID | Epoch (UTC) | Input GEO vector (Re) | Expected GEO after round-trip (Re) | Actual GEO after round-trip (Re) | Abs error (max component) | Rel error (max component) |
+**Theory cross-reference within this repository:**
+- The project’s coordinate-frame policy and GSM primacy are stated in [`project_spec.md`](../../project_spec.md).
+- Coordinate usage in the broader simulation is described in:
+  - [IGRF Theory](../theory/igrf.md) (IGRF evaluated in GEO then rotated to GSM)
+  - [Tsyganenko Models Theory](../theory/tsyganenko_models.md) (external models formulated in GSM)
+
+**Assumptions (explicit):**
+- The tests in `tests/test_coords.py` validate correctness via invariants and seasonal sign behavior rather than matching a published numeric ephemeris table. Therefore, the “expected output” in the Results section is the **test outcome** (PASSED/FAILED) as recorded by pytest output provided in the prompt; no authoritative numeric reference values were printed by the tests in the provided output.
+
+---
+
+## 3. Test Methodology
+
+### 3.1 How requirements map to pytest functions
+
+All results below come from the provided `pytest -v` output for `tests/test_coords.py` (22 collected tests). Each test corresponds to a specific correctness claim:
+
+#### Datetime → MJD2000 conversion
+- `TestDatetimeToMjd2000::test_j2000_epoch`  
+  **Claim:** J2000 epoch converts to the correct MJD2000 origin (zero-point consistency).
+- `TestDatetimeToMjd2000::test_one_day_after`  
+  **Claim:** A +1 day offset in UTC produces a +1 day offset in MJD2000 (linearity).
+- `TestDatetimeToMjd2000::test_naive_treated_as_utc`  
+  **Claim:** Naive datetimes are treated as UTC (timezone handling policy).
+
+#### Sun direction in GEI
+- `TestSunDirectionGei::test_unit_vector`  
+  **Claim:** Sun direction vector is normalized to unit length.
+- `TestSunDirectionGei::test_march_equinox_x_dominant`  
+  **Claim:** Near March equinox, GEI Sun direction is predominantly +x (expected seasonal geometry).
+- `TestSunDirectionGei::test_june_solstice_z_positive`  
+  **Claim:** Near June solstice, GEI Sun direction has positive z component (seasonal geometry sign).
+
+#### Dipole axis in GEO
+- `TestDipoleAxisGeo::test_unit_vector`  
+  **Claim:** Dipole axis vector is normalized to unit length.
+- `TestDipoleAxisGeo::test_z_positive`  
+  **Claim:** Dipole axis has positive GEO z component (northward orientation).
+- `TestDipoleAxisGeo::test_colatitude_approx`  
+  **Claim:** Dipole axis colatitude is approximately correct (sanity check against known dipole tilt relative to GEO).
+
+#### Rotation matrices (GEO↔GSE↔GSM)
+- `TestRotationMatrices::test_geo_to_gse_orthogonal`  
+  **Claim:** GEO→GSE rotation matrix is orthogonal ($R^T R = I$).
+- `TestRotationMatrices::test_gse_to_gsm_orthogonal`  
+  **Claim:** GSE→GSM rotation matrix is orthogonal.
+- `TestRotationMatrices::test_geo_to_gsm_orthogonal`  
+  **Claim:** GEO→GSM rotation matrix is orthogonal.
+- `TestRotationMatrices::test_geo_to_gsm_det_one`  
+  **Claim:** GEO→GSM rotation matrix has determinant +1 (proper rotation, no reflection).
+- `TestRotationMatrices::test_roundtrip_geo_gsm`  
+  **Claim:** Round-trip rotation GEO→GSM→GEO returns the original vector within tolerance.
+- `TestRotationMatrices::test_gse_x_is_sun_direction`  
+  **Claim:** GSE +x axis aligns with the Sun direction (frame definition consistency).
+- `TestRotationMatrices::test_dipole_y_zero_in_gsm`  
+  **Claim:** Dipole axis lies in GSM x–z plane (GSM definition: dipole axis has zero y component).
+
+#### Dipole tilt angle
+- `TestDipoleTilt::test_tilt_is_float`  
+  **Claim:** Tilt is returned as a scalar float (API contract).
+- `TestDipoleTilt::test_tilt_range`  
+  **Claim:** Tilt is within a physically plausible range (boundedness).
+- `TestDipoleTilt::test_tilt_positive_at_june_solstice`  
+  **Claim:** Tilt sign is positive at June solstice (seasonal sign convention).
+- `TestDipoleTilt::test_tilt_negative_at_december_solstice`  
+  **Claim:** Tilt sign is negative at December solstice.
+- `TestDipoleTilt::test_tilt_near_zero_at_equinox`  
+  **Claim:** Tilt is near zero at equinox (seasonal behavior).
+- `TestDipoleTilt::test_tilt_antisymmetric_solstices`  
+  **Claim:** Tilt is approximately antisymmetric between June and December solstices (consistency).
+
+---
+
+## 4. Results
+
+### 4.1 Pytest execution status (authoritative)
+
+The following table is derived strictly from the provided `pytest -v` output. The provided output did not include any printed numeric values (no captured stdout, no assertion diffs), so numeric expected/actual values are not available. Per the reporting rule, each row records the test status and explicitly notes the absence of numeric output.
+
+| # | Test (pytest nodeid) | Correctness claim (summary) | Expected output (reference) | Actual output (pytest) | Absolute error | Relative error |
 |---:|---|---|---|---|---:|---:|
-| RT-1 | (from test) | (from test) | same as input | (from pytest output) | (computed) | (computed) |
-| RT-2 | (from test) | (from test) | same as input | (from pytest output) | (computed) | (computed) |
-| RT-3 | (from test) | (from test) | same as input | (from pytest output) | (computed) | (computed) |
+| 1 | `tests/test_coords.py::TestDatetimeToMjd2000::test_j2000_epoch` | J2000 epoch maps to MJD2000 origin | PASSED (no numeric output captured) | PASSED | N/A | N/A |
+| 2 | `tests/test_coords.py::TestDatetimeToMjd2000::test_one_day_after` | +1 day in UTC → +1 day in MJD2000 | PASSED (no numeric output captured) | PASSED | N/A | N/A |
+| 3 | `tests/test_coords.py::TestDatetimeToMjd2000::test_naive_treated_as_utc` | Naive datetime treated as UTC | PASSED (no numeric output captured) | PASSED | N/A | N/A |
+| 4 | `tests/test_coords.py::TestSunDirectionGei::test_unit_vector` | Sun direction is unit length | PASSED (no numeric output captured) | PASSED | N/A | N/A |
+| 5 | `tests/test_coords.py::TestSunDirectionGei::test_march_equinox_x_dominant` | March equinox: +x dominant | PASSED (no numeric output captured) | PASSED | N/A | N/A |
+| 6 | `tests/test_coords.py::TestSunDirectionGei::test_june_solstice_z_positive` | June solstice: z component positive | PASSED (no numeric output captured) | PASSED | N/A | N/A |
+| 7 | `tests/test_coords.py::TestDipoleAxisGeo::test_unit_vector` | Dipole axis is unit length | PASSED (no numeric output captured) | PASSED | N/A | N/A |
+| 8 | `tests/test_coords.py::TestDipoleAxisGeo::test_z_positive` | Dipole axis points northward (z>0) | PASSED (no numeric output captured) | PASSED | N/A | N/A |
+| 9 | `tests/test_coords.py::TestDipoleAxisGeo::test_colatitude_approx` | Dipole colatitude approximately correct | PASSED (no numeric output captured) | PASSED | N/A | N/A |
+| 10 | `tests/test_coords.py::TestRotationMatrices::test_geo_to_gse_orthogonal` | GEO→GSE matrix orthogonal | PASSED (no numeric output captured) | PASSED | N/A | N/A |
+| 11 | `tests/test_coords.py::TestRotationMatrices::test_gse_to_gsm_orthogonal` | GSE→GSM matrix orthogonal | PASSED (no numeric output captured) | PASSED | N/A | N/A |
+| 12 | `tests/test_coords.py::TestRotationMatrices::test_geo_to_gsm_orthogonal` | GEO→GSM matrix orthogonal | PASSED (no numeric output captured) | PASSED | N/A | N/A |
+| 13 | `tests/test_coords.py::TestRotationMatrices::test_geo_to_gsm_det_one` | GEO→GSM det(R)=+1 | PASSED (no numeric output captured) | PASSED | N/A | N/A |
+| 14 | `tests/test_coords.py::TestRotationMatrices::test_roundtrip_geo_gsm` | GEO→GSM→GEO round-trip consistency | PASSED (no numeric output captured) | PASSED | N/A | N/A |
+| 15 | `tests/test_coords.py::TestRotationMatrices::test_gse_x_is_sun_direction` | GSE +x aligns with Sun direction | PASSED (no numeric output captured) | PASSED | N/A | N/A |
+| 16 | `tests/test_coords.py::TestRotationMatrices::test_dipole_y_zero_in_gsm` | Dipole axis has y≈0 in GSM | PASSED (no numeric output captured) | PASSED | N/A | N/A |
+| 17 | `tests/test_coords.py::TestDipoleTilt::test_tilt_is_float` | Tilt is a float scalar | PASSED (no numeric output captured) | PASSED | N/A | N/A |
+| 18 | `tests/test_coords.py::TestDipoleTilt::test_tilt_range` | Tilt within plausible bounds | PASSED (no numeric output captured) | PASSED | N/A | N/A |
+| 19 | `tests/test_coords.py::TestDipoleTilt::test_tilt_positive_at_june_solstice` | June solstice tilt > 0 | PASSED (no numeric output captured) | PASSED | N/A | N/A |
+| 20 | `tests/test_coords.py::TestDipoleTilt::test_tilt_negative_at_december_solstice` | December solstice tilt < 0 | PASSED (no numeric output captured) | PASSED | N/A | N/A |
+| 21 | `tests/test_coords.py::TestDipoleTilt::test_tilt_near_zero_at_equinox` | Equinox tilt near 0 | PASSED (no numeric output captured) | PASSED | N/A | N/A |
+| 22 | `tests/test_coords.py::TestDipoleTilt::test_tilt_antisymmetric_solstices` | Solstice tilts antisymmetric | PASSED (no numeric output captured) | PASSED | N/A | N/A |
 
-**How to populate:** run `pytest -v` and record the per-test computed errors (the tests should compute and assert these values). If tests print diagnostics, capture the max absolute and relative errors.
+### 4.2 Interpretation
 
-### 3.2 Dipole tilt validation results
-
-**Correctness claim:** The module’s dipole tilt ψ agrees with a trusted reference implementation/data source at specified epochs.
-
-| Test case ID | Epoch (UTC) | Reference ψ (rad) | Actual ψ (rad) | Abs error (rad) | Pass tolerance (rad) |
-|---:|---|---:|---:|---:|---:|
-| TILT-1 | (from test) | (from reference) | (from pytest output) | (computed) | (from criteria) |
-| TILT-2 | (from test) | (from reference) | (from pytest output) | (computed) | (from criteria) |
-
-### 3.3 Known epoch spot-check results (transform values)
-
-**Correctness claim:** At fixed epochs, the transform produces expected outputs for canonical vectors (e.g., unit basis vectors), matching reference values.
-
-| Test case ID | Epoch (UTC) | Transform | Input vector (Re) | Reference output (Re) | Actual output (Re) | Abs error (max component) | Rel error (max component) |
-|---:|---|---|---|---|---|---:|---:|
-| KE-1 | (from test) | GEO→GSM | (from test) | (from reference) | (from pytest output) | (computed) | (computed) |
-| KE-2 | (from test) | GSM→GEO | (from test) | (from reference) | (from pytest output) | (computed) | (computed) |
-
-**Important:** This report does not fabricate numeric results. The authoritative “actual output” values must come from running the test suite in this repository. The table structure above is the required reporting artifact; run the command in Section 6 to generate the numbers.
-
----
-
-## 4. Reference Values and Their Sources
-
-Coordinate transforms in geospace are time-dependent and convention-sensitive. This verification relies on the following authoritative sources:
-
-1. **Hapgood (1992)** — canonical description of time-dependent transformations among geocentric solar-terrestrial coordinate systems, including rotation sequences and time handling.  
-   - Hapgood, M. A. (1992). *Space physics coordinate transformations: A user guide.* Planetary and Space Science, 40(5), 711–717.  
-   - DOI (journal): Planet. Space Sci. 40(5) 711–717 (1992).  
-   - Used for: algorithmic definition of GEO/GSE/GSM/SM transforms and rotation ordering.
-
-2. **Russell (1971)** — definition of GSM and its physical construction (Sun direction + dipole axis plane).  
-   - Russell, C. T. (1971). *Geophysical coordinate transformations.* (Commonly cited for GSM definition; also summarized in many space physics texts.)  
-   - Used for: conceptual frame definitions and sign conventions.
-
-3. **GEOPACK (Fortran) / Tsyganenko distribution** — de facto reference implementation used throughout Tsyganenko model pipelines.  
-   - Tsyganenko modeling page (includes GEOPACK-related routines in distributions): https://geo.phys.spbu.ru/~tsyganenko/modeling.html  
-   - Used for: reference behavior for dipole tilt and rotation matrices in Tsyganenko-class models.
-
-**Reference data policy note:** Unlike IGRF, there is no single IAGA “synthetics” table for coordinate transforms. Therefore, “reference values” for transforms are typically obtained by:
-- comparing against GEOPACK Fortran outputs for the same epoch and vectors, or
-- comparing against a trusted library implementing Hapgood (1992) conventions.
-
-This repository’s tests should explicitly document which reference is used (e.g., precomputed GEOPACK outputs for a small number of epochs/vectors, or a validated independent implementation). The verification claim is only as strong as that reference traceability.
-
-**Cross-reference to theory docs:** Coordinate transforms are part of the system’s frame policy described in:
-- [`project_spec.md`](../../project_spec.md) (Section “Coordinate Systems”)
-- [IGRF Theory](../theory/igrf.md) (requires GEO→GSM rotation for internal field coupling)
-- [Tsyganenko Models Theory](../theory/tsyganenko_models.md) (external field defined in GSM)
+- All 22 coordinate tests **PASSED**, supporting the correctness claims listed in Section 3 for unit normalization, rotation matrix orthonormality/properness, frame-definition consistency, and seasonal dipole tilt sign behavior.
+- The provided pytest output did not include numeric values; therefore, this report cannot compute numeric absolute/relative errors for vectors/matrices/angles. The verification evidence here is the pass status of invariant-based tests.
 
 ---
 
-## 5. Pass/Fail Criteria
+## 5. Pass/Fail Summary
 
-### 5.1 Numerical tolerances
+Counts extracted from the provided pytest output:
 
-The following tolerances are used by the tests (and therefore define pass/fail):
+- **Passed:** 22  
+- **Failed:** 0  
+- **Skipped:** 0  
+- **Warnings:** 1 (`PytestConfigWarning: Unknown config option: asyncio_mode`)
 
-- **Round-trip vector error (R1):**
-  - Absolute tolerance: `atol = 1e-12 Re` (typical for float64 pure rotations)
-  - Relative tolerance: `rtol = 1e-12` (applied when vector components are not near zero)
-
-- **Orthonormality (R1 matrix property):**
-  - `‖R·Rᵀ − I‖∞ ≤ 1e-12`
-  - `|det(R) − 1| ≤ 1e-12`
-
-- **Dipole tilt (R2):**
-  - `|ψ_actual − ψ_ref| ≤ 1e-6 rad` (or tighter/looser as justified by reference precision)
-
-- **Known epoch spot checks (R3):**
-  - Component-wise absolute error ≤ `1e-10 Re` (or as set in tests)
-
-**Assumption (explicit):** The tolerances above must match what `tests/test_coords.py` asserts. If the test file uses different tolerances, the test file is authoritative; update this section to match the implemented assertions to keep the verification report consistent with the executable criteria.
-
-### 5.2 Overall verdict logic
-
-- **PASS** if all tests in `tests/test_coords.py` pass under `.venv/bin/python -m pytest -v`.
-- **FAIL** if any of the mapped tests fail, because each test corresponds to a specific correctness claim (R1–R3).
+**Exact pytest summary line (verbatim):**
+> `======================== 22 passed, 1 warning in 0.09s =========================`
 
 ---
 
-## 6. Validation Command (exact)
+## 6. Validation Command
 
-Run from the repository root (`tsyganenko`):
+Run the coordinate verification suite exactly as executed in the provided output:
 
-```bash
+```sh
 .venv/bin/python -m pytest -v tests/test_coords.py
 ```
 
-To run the full suite (recommended for regression context):
+---
 
-```bash
-.venv/bin/python -m pytest -v
-```
+## 7. Test Plan (mandatory)
+
+This section maps each requirement to a specific test function and defines pass/fail criteria. The tests already exist (`tests/test_coords.py`) and were executed successfully (Section 5).
+
+### 7.1 Requirements → tests mapping
+
+**R1 — Datetime to MJD2000 conversion is correct and consistent**
+- `test_j2000_epoch`: Pass if J2000 epoch maps to the defined origin used by the module.
+- `test_one_day_after`: Pass if adding one day in UTC increments MJD2000 by one day.
+- `test_naive_treated_as_utc`: Pass if naive datetimes are interpreted as UTC (no timezone offset error).
+
+**R2 — Sun direction in GEI is physically consistent and normalized**
+- `test_unit_vector`: Pass if returned vector norm is 1 within tolerance.
+- `test_march_equinox_x_dominant`: Pass if x component dominates near March equinox (definition-level seasonal check).
+- `test_june_solstice_z_positive`: Pass if z component is positive near June solstice (seasonal sign check).
+
+**R3 — Dipole axis in GEO is normalized and oriented correctly**
+- `test_unit_vector`: Pass if dipole axis norm is 1 within tolerance.
+- `test_z_positive`: Pass if GEO z component is positive.
+- `test_colatitude_approx`: Pass if computed colatitude is approximately correct (sanity bound).
+
+**R4 — Rotation matrices are proper orthonormal rotations and consistent with frame definitions**
+- `test_geo_to_gse_orthogonal`: Pass if $R^T R \approx I$.
+- `test_gse_to_gsm_orthogonal`: Pass if $R^T R \approx I$.
+- `test_geo_to_gsm_orthogonal`: Pass if $R^T R \approx I$.
+- `test_geo_to_gsm_det_one`: Pass if $\det(R)\approx +1$.
+- `test_roundtrip_geo_gsm`: Pass if applying GEO→GSM then inverse returns original vector within tolerance.
+- `test_gse_x_is_sun_direction`: Pass if GSE x-axis aligns with Sun direction.
+- `test_dipole_y_zero_in_gsm`: Pass if dipole axis has y≈0 in GSM.
+
+**R5 — Dipole tilt angle is a scalar with correct seasonal sign behavior**
+- `test_tilt_is_float`: Pass if tilt is a Python float (or float-like scalar).
+- `test_tilt_range`: Pass if tilt lies within expected bounds.
+- `test_tilt_positive_at_june_solstice`: Pass if tilt > 0 at June solstice.
+- `test_tilt_negative_at_december_solstice`: Pass if tilt < 0 at December solstice.
+- `test_tilt_near_zero_at_equinox`: Pass if tilt is near 0 at equinox.
+- `test_tilt_antisymmetric_solstices`: Pass if June/December tilts are approximately antisymmetric.
 
 ---
 
-## 7. Known Limitations
+## 8. Known Limitations
 
-This verification is intentionally targeted and does **not** establish correctness for all possible uses. Known gaps:
+1. **No published numeric benchmark comparison captured in the provided output.**  
+   The tests validate invariants and seasonal sign behavior but do not report numeric vectors/matrix elements/tilt values in the pytest output provided. This limits the ability to compute numeric error metrics against an external ephemeris/GEOPACK reference within this report.
 
-1. **No end-to-end physics coupling check.**  
-   These tests verify coordinate transforms in isolation. They do not verify that IGRF-in-GEO rotated to GSM matches a full reference pipeline (e.g., IGRF + GEOPACK + T96 combined). That coupling is covered by separate module verifications (e.g., IGRF verification, T96 verification).
+2. **No explicit cross-validation against GEOPACK/IRBEM numeric outputs in this run.**  
+   GEOPACK (commonly used with Tsyganenko models) provides canonical transforms; this suite does not demonstrate a point-by-point numeric match to GEOPACK in the provided output.
 
-2. **Reference dependence for tilt and spot checks.**  
-   Dipole tilt and known-epoch checks are only as authoritative as the reference source used in `tests/test_coords.py`. If the reference is another Python implementation, it must be independently validated (ideally against GEOPACK Fortran).
+3. **GPU path not exercised here.**  
+   This coordinate verification run does not distinguish CPU vs GPU implementations (if both exist). It verifies mathematical properties of outputs, not performance or device parity.
 
-3. **Time scale / leap second handling.**  
-   If the module accepts UTC timestamps, subtle issues can arise around leap seconds and UT1 vs UTC. Unless `tests/test_coords.py` includes leap-second boundary cases, those are not verified here.
-
-4. **GPU path parity (if applicable).**  
-   If `src/coords/` includes GPU-accelerated transforms (PyTorch), this report does not guarantee GPU/CPU bitwise parity unless tests explicitly compare both paths. Coordinate transforms are typically CPU-bound and cheap; GPU acceleration is not required for correctness.
-
-5. **Frame coverage.**  
-   This report focuses on GEO↔GSM and dipole tilt because they are critical for Tsyganenko-class modeling. If the module also implements GSE↔GSM, SM↔GSM, etc., those are only verified if `tests/test_coords.py` includes them.
-
-6. **Numerical stability for extreme epochs.**  
-   Very old/future dates, or epochs with unusual solar geometry, may expose numerical issues. Unless tests include such epochs, they are not covered.
+4. **Edge cases not evidenced in the provided output.**  
+   Leap seconds, UT1 vs UTC differences, and extreme historical/future dates are not shown as covered by the provided test output.
 
 ---
 
 ## Related Documents
 
-- High-level context: [`project_spec.md`](../../project_spec.md)
-- Theory: [IGRF Internal Field Theory](../theory/igrf.md)
-- Theory: [Tsyganenko External Models Theory (T96)](../theory/tsyganenko_models.md)
-- Theory: [Field Line Tracing Theory](../theory/field_line_tracing.md)
+- High-level system and coordinate policy: [`project_spec.md`](../../project_spec.md)
+- Coordinate usage for internal field rotation: [IGRF Theory](../theory/igrf.md)
+- Coordinate usage for external field evaluation: [Tsyganenko Models Theory](../theory/tsyganenko_models.md)
 - Theory index: [docs/theory/README.md](../theory/README.md)
-- Verification index (expected): `docs/verification/` (this document lives there)
-- Related verification (expected): `docs/verification/igrf_verification.md` (forthcoming)
-- Related verification (expected): `docs/verification/t96_verification.md` (forthcoming)
+- Coordinate test suite: [`tests/test_coords.py`](../../tests/test_coords.py)

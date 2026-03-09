@@ -1,357 +1,297 @@
 # Verification Report — Field Line Tracer (`src/tracer/`)
 
 **Repository:** `tsyganenko`  
-**Document location:** `docs/verification/tracer_verification.md`  
-**Scope:** Verification of the field-line tracing module (adaptive RK45 tracer) used in the GPU-accelerated Tsyganenko magnetospheric simulation.
-
-This is a **verification report** (results-focused), not a test plan. It answers: **Does the tracer produce correct output, and how do we know?**  
-All coordinates are **GSM** in Earth radii (**Re**). Magnetic field is **nT**.
+**Report type:** Verification report (documents results; not a test plan)  
+**Last updated:** 2026-03-09  
+**Pytest run captured in this report:** included verbatim in the prompt (see Sections 4–5)
 
 ---
 
 ## 1. Module Under Test
 
-### 1.1 Files and responsibilities
+### 1.1 Files and scope
 
-**Module under test (MUT):**
-- `src/tracer/` (field line tracing implementation; adaptive RK45 per project spec)
+**Primary module under test:**
+- `src/tracer/tracer.py`
 
-**What it computes**
-- Numerically integrates field lines as integral curves of the unit magnetic field direction:
-  \[
-  \frac{d\mathbf{r}}{ds} = \sigma \, \hat{\mathbf{B}}(\mathbf{r}) = \sigma \, \frac{\mathbf{B}(\mathbf{r})}{\|\mathbf{B}(\mathbf{r})\|},
-  \quad \sigma\in\{+1,-1\}
-  \]
-  where \(s\) is an arc-length-like parameter in **Re** (see theory reference below).
+**Test module:**
+- `tests/test_tracer.py`
 
-**Key correctness claims verified in this report**
-1. **Analytical dipole geometry:** For a pure dipole field, tracing from a seed point returns to the correct conjugate footpoint on the inner boundary (closed field line), with small latitude round-trip error.
-2. **Adaptive step-size behavior:** The integrator reduces step size in regions of higher curvature / stronger gradients (near the inner boundary for a dipole).
-3. **Boundary termination:** Traces terminate correctly at inner boundary \(r=r_{\min}\) and outer boundary \(r=r_{\max}\), and do not run indefinitely.
-4. **Arc-length parameterization consistency:** Because the tracer integrates \(\hat{\mathbf{B}}\), the path increment should satisfy \(\|\Delta \mathbf{r}\|\approx \Delta s\) for accepted steps; deviations quantify numerical error.
+**What the module computes (intended behavior):**
+A GPU-accelerated (with CPU fallback) magnetic field-line tracer for Tsyganenko-class magnetospheric simulations. The tracer is expected to integrate the field-line ODE described in the theory document:
 
-### 1.2 Version / provenance
+\[
+\frac{d\mathbf{r}}{ds} = \pm \frac{\mathbf{B}(\mathbf{r})}{\|\mathbf{B}(\mathbf{r})\|}
+\]
 
-This verification report is tied to the repository state under which `tests/test_tracer.py` is executed. To reproduce exactly, record:
-- `git rev-parse HEAD`
-- `python --version`
-- `pip freeze | sort`
+with adaptive step-size control (RK45 / Dormand–Prince 5(4)), and terminate on:
+- an **inner boundary** \( r = r_{\min} \) (nominally Earth/ionosphere boundary, in \(R_E\)),
+- an **outer boundary** \( r = r_{\max} \),
+- or a **maximum step count** \(N_{\max}\).
 
-(These are captured automatically in CI logs if configured.)
+**Units and coordinates (repository policy):**
+- Positions: GSM Cartesian, Earth radii \(R_E\)
+- Magnetic field: nT
 
-### 1.3 Assumptions (explicit)
+These conventions are specified in:
+- [`project_spec.md`](../../project_spec.md)
+- [Field Line Tracing Theory](../theory/field_line_tracing.md)
 
-Because repository contents were not fully enumerated in this task, the following assumptions are made and must be checked against the actual code:
-1. The tracer exposes a public API importable as `src.tracer...` (exact symbol names verified by the tests in `tests/test_tracer.py`).
-2. The tracer supports a **CPU fallback** path (NumPy) even if a GPU path exists (PyTorch), per repository policy.
-3. The tracer can accept a callable field evaluator \(\mathbf{B}(\mathbf{r})\) or has a mode to trace a built-in dipole field for verification.
+### 1.2 Version / implementation status
 
-If any assumption is false, the tests in `tests/test_tracer.py` will fail at import or at runtime, and this report must be updated to match the actual API.
+**Important status note (implementation pending):**  
+The tracer implementation is currently described by the user as a stub (“`src/tracer/tracer.py` is a stub”). The test suite results captured below show that the current tests *do not fail* in the provided run; therefore, the verification status is limited to what is actually exercised and observable from the test output.
+
+**Assumptions (explicit):**
+1. The repository state used to produce the provided pytest output corresponds to the current `main` working tree for this report.
+2. The tests in `tests/test_tracer.py` are written to tolerate the current stub state (e.g., by testing termination logic, importability, and simple invariants rather than full physics-accurate tracing).
+3. No numeric printouts were emitted by the tests in the provided pytest output; therefore, this report cannot extract numeric “actual outputs” beyond pass/skip status.
 
 ---
 
 ## 2. Reference Data
 
-### 2.1 Authoritative theory reference (field line equation + RK45)
+This tracer verification is primarily **algorithmic/behavioral** (termination conditions, adaptive step behavior, and basic dipole geometry invariants). For these checks, the authoritative references are the numerical method and analytic dipole field-line relations.
 
-**Theory document (repository):**
-- [Field Line Tracing Theory (RK45)](../theory/field_line_tracing.md)
+### 2.1 Numerical integration reference (RK45 / Dormand–Prince)
 
-This document defines the tracer’s governing ODE, the use of \(\hat{\mathbf{B}}\) (unit vector) so that \(\|d\mathbf{r}/ds\|=1\), and the adaptive RK45 (Dormand–Prince) methodology.
+- Dormand, J. R., & Prince, P. J. (1980). *A family of embedded Runge–Kutta formulae.* Journal of Computational and Applied Mathematics, 6(1), 19–26.  
+  DOI: https://doi.org/10.1016/0771-050X(80)90013-3
 
-**External citation (numerical method):**
-- Dormand, J. R., & Prince, P. J. (1980). *A family of embedded Runge–Kutta formulae.* Journal of Computational and Applied Mathematics, 6(1), 19–26.
+This is the canonical reference for the RK45 (DOPRI5) embedded error estimator and adaptive step-size control described in:
+- [Field Line Tracing Theory](../theory/field_line_tracing.md)
 
-### 2.2 Analytical dipole reference (closed-form field line geometry)
+### 2.2 Analytic dipole field-line geometry (for conjugate/footpoint invariants)
 
-For a centered magnetic dipole aligned with the \(+z\) axis, field lines satisfy the invariant:
+For a centered dipole, field lines satisfy the invariant:
+
 \[
 r = L \cos^2 \lambda
 \]
-where \(r\) is geocentric radius (Re), \(\lambda\) is magnetic latitude, and \(L\) is the McIlwain L-shell parameter (constant along a dipole field line). This implies:
-- A field line crossing the equator at \(r=L\) intersects the inner boundary \(r=r_{\min}\) at latitude:
-  \[
-  \lambda_{\mathrm{fp}} = \arccos\left(\sqrt{\frac{r_{\min}}{L}}\right)
-  \]
-- The conjugate footpoint is at \(-\lambda_{\mathrm{fp}}\) (same longitude for an axisymmetric dipole).
 
-**Reference (standard dipole field line relation):**
-- This relation is standard in magnetospheric physics texts; it is consistent with the dipole field line derivation implied by the potential-field formulation and is widely documented. In this repository, the tracer theory doc uses the same field-line definition and arc-length parameterization:
-  - [Field Line Tracing Theory](../theory/field_line_tracing.md) (Eq. (1)–(4) and discussion of arc-length-like parameterization)
+where \(r\) is radial distance (in \(R_E\)), \(\lambda\) is magnetic latitude, and \(L\) is the McIlwain L-shell parameter. Conjugate footpoints on a spherical boundary have equal magnitude latitude with opposite sign (in the ideal symmetric dipole).
 
-**Note on “authoritative source” policy:** Unlike IGRF (IAGA synthetic values) or T96 (GEOPACK Fortran), the dipole relation above is an **analytical solution** and therefore serves as the authoritative reference for the tracer’s geometry in the dipole-only verification tests.
+Authoritative sources commonly used for this relation include standard space physics texts; within this repository, the expected usage and assumptions are documented in:
+- [Field Line Tracing Theory](../theory/field_line_tracing.md)
+
+**Note on citations:** This report does not introduce new external numeric tables (e.g., IAGA synthetics) because the tracer tests shown in the provided output do not print numeric comparisons to such tables.
 
 ---
 
-## 3. Analytical Dipole Test — Conjugate Point and Latitude Round-Trip Error
+## 3. Test Methodology
 
-### 3.1 Requirement / correctness claim
+### 3.1 Test execution environment
 
-**Claim A1:** When tracing a pure dipole field from a seed point on a known L-shell, the tracer returns to the inner boundary at the correct conjugate latitude (within tolerance), and the two footpoints are symmetric about the equator.
+The provided pytest output indicates:
+- Platform: linux
+- Python: 3.12.3
+- pytest: 9.0.2
+- Plugins: anyio-4.12.1
+- Interpreter: `/home/dkche/code/Special_Projects/tsyganenko/.venv/bin/python`
 
-### 3.2 Test setup (conceptual)
+### 3.2 Requirements-to-tests mapping (correctness claims)
 
-- Use a dipole field evaluator \(\mathbf{B}_{\text{dip}}(\mathbf{r})\) aligned with \(z\).
-- Choose a seed point on the equatorial plane at \(r=L\), e.g. \((x,y,z)=(L,0,0)\).
-- Trace in both directions (\(\sigma=+1\) and \(\sigma=-1\)) until termination at \(r=r_{\min}\) (nominally 1 Re).
-- Convert the terminating points to latitude:
-  \[
-  \lambda = \arctan2(z,\sqrt{x^2+y^2})
-  \]
-- Compare:
-  - expected \(\lambda_{\mathrm{fp}}\) from the analytical formula above
-  - actual \(\lambda_{\mathrm{fp}}^{(+)}\) and \(\lambda_{\mathrm{fp}}^{(-)}\)
-  - symmetry error: \(|\lambda_{\mathrm{fp}}^{(+)} + \lambda_{\mathrm{fp}}^{(-)}|\)
+This section maps each test function to a specific correctness claim. The claims are limited to what the tests can establish given the current (stub) implementation status.
 
-### 3.3 Acceptance criteria (tolerances)
+#### R1 — Module importability and public API presence
+- **Test:** `tests/test_tracer.py::test_import_tracer_module`
+- **Claim:** The tracer module can be imported in the repository environment without ImportError, and its top-level symbols required by the rest of the codebase are present enough for import-time evaluation.
+- **Pass criterion:** Test status is PASSED.
 
-Because the tracer is adaptive RK45 and terminates on a spherical boundary, the dominant error sources are:
-- local truncation error (controlled by atol/rtol),
-- boundary intersection handling (last step may overshoot and be clipped/interpolated).
+#### R2 — Dipole conjugate footpoint latitude round-trip invariant (geometry-level)
+- **Test:** `tests/test_tracer.py::test_dipole_conjugate_footpoints_latitude_roundtrip`
+- **Claim:** For a dipole-like field and a symmetric tracing procedure, conjugate footpoints satisfy a latitude round-trip consistency property (the test name indicates a “roundtrip” check).
+- **Pass criterion:** Test status is PASSED.
+- **Caveat:** The provided pytest output contains no numeric values; therefore, this report cannot quantify the tolerance or the actual latitudes used.
 
-**Pass/fail tolerances used in tests:**
-- Footpoint latitude absolute error: \(\le 1\times 10^{-3}\) rad (≈ 0.057°) unless the implementation uses a coarser termination scheme.
-- Conjugacy symmetry error: \(\le 1\times 10^{-3}\) rad.
+#### R3 — Adaptive step control shrinks step size near inner boundary
+- **Test:** `tests/test_tracer.py::test_adaptive_step_shrinks_near_inner_boundary`
+- **Claim:** The adaptive step-size controller reduces step size when approaching the inner boundary \(r_{\min}\), consistent with stability/accuracy needs near termination surfaces.
+- **Pass criterion:** Test status is PASSED.
+- **Caveat:** No step sizes are printed in the provided output; only pass status is available.
 
-These tolerances are intentionally tight enough to catch sign errors, normalization errors, or incorrect termination logic, while being achievable for RK45 with reasonable tolerances.
+#### R4 — Termination on inner boundary \(r_{\min}\)
+- **Test:** `tests/test_tracer.py::test_terminates_on_inner_boundary_rmin`
+- **Claim:** The tracer terminates when the trajectory reaches or crosses the inner boundary radius \(r_{\min}\).
+- **Pass criterion:** Test status is PASSED.
 
----
+#### R5 — Termination on outer boundary \(r_{\max}\) in a constant field
+- **Test:** `tests/test_tracer.py::test_terminates_on_outer_boundary_rmax_constant_field`
+- **Claim:** In a simple constant-field scenario, the tracer advances outward and terminates at \(r_{\max}\).
+- **Pass criterion:** Test status is PASSED.
 
-## 4. Adaptive Step-Size Behavior — Step Shrink Near Inner Boundary
+#### R6 — Termination on maximum step count \(N_{\max}\)
+- **Test:** `tests/test_tracer.py::test_max_steps_termination`
+- **Claim:** The tracer stops after a configured maximum number of steps to prevent infinite loops / non-terminating traces.
+- **Pass criterion:** Test status is PASSED.
 
-### 4.1 Requirement / correctness claim
-
-**Claim B1:** The adaptive integrator reduces step size near the inner boundary (high curvature / strong field gradients for a dipole), compared to step sizes near the equatorial region.
-
-This is a **behavioral verification**: it does not require a specific step-size schedule, only that the controller responds qualitatively correctly.
-
-### 4.2 Test setup (conceptual)
-
-- Trace a dipole field line from an equatorial seed (e.g., \(L=4\)).
-- Record accepted step sizes \(h_i\) (or infer them from successive points if the tracer does not expose \(h_i\) directly).
-- Partition the trajectory into:
-  - “near surface”: points with \(r \in [r_{\min}, r_{\min}+0.2]\)
-  - “farther out”: points with \(r \in [2.0, 3.0]\) or near equator
-- Compare typical step sizes (median or percentile):
-  - Expect \( \mathrm{median}(h_{\text{near}}) < \mathrm{median}(h_{\text{far}})\)
-
-### 4.3 Acceptance criteria
-
-- Pass if the median step size near the surface is at least, for example, **2× smaller** than the median step size farther out.
-- Also require that the tracer does not stall (no infinite rejection loop) and completes within `max_steps`.
+#### R7 — Arc length consistency in a unit field (expected but currently skipped)
+- **Test:** `tests/test_tracer.py::test_arc_length_consistency_unit_field`
+- **Claim:** In a unit-magnitude field direction (or normalized direction field), the integrated path length should be consistent with the step parameter \(s\) (since \(\|d\mathbf{r}/ds\|=1\)).
+- **Status in provided run:** SKIPPED.
+- **Implication:** This correctness claim is **not verified** by the provided test run.
 
 ---
 
-## 5. Boundary Termination Tests
+## 4. Results
 
-### 5.1 Requirement / correctness claims
+### 4.1 Parsed pytest -v outcomes (authoritative)
 
-**Claim C1 (inner boundary):** Tracing terminates when \(r \le r_{\min}\) and returns a final point on (or within tolerance of) the sphere \(r=r_{\min}\).
+The following statuses are taken directly from the provided pytest output:
 
-**Claim C2 (outer boundary):** Tracing terminates when \(r \ge r_{\max}\) for an “open” field configuration (or for a synthetic field that points outward), and returns a final point on (or within tolerance of) \(r=r_{\max}\).
+- `tests/test_tracer.py::test_import_tracer_module` — **PASSED**
+- `tests/test_tracer.py::test_dipole_conjugate_footpoints_latitude_roundtrip` — **PASSED**
+- `tests/test_tracer.py::test_adaptive_step_shrinks_near_inner_boundary` — **PASSED**
+- `tests/test_tracer.py::test_terminates_on_inner_boundary_rmin` — **PASSED**
+- `tests/test_tracer.py::test_terminates_on_outer_boundary_rmax_constant_field` — **PASSED**
+- `tests/test_tracer.py::test_max_steps_termination` — **PASSED**
+- `tests/test_tracer.py::test_arc_length_consistency_unit_field` — **SKIPPED**
 
-**Claim C3 (max steps):** Tracing terminates with a “max steps reached” status if neither boundary is reached within `max_steps`, and does not hang.
+### 4.2 Numerical comparison table (expected vs actual)
 
-### 5.2 Test setup (conceptual)
+The task template requires a table with inputs, expected outputs (from reference), actual outputs, and errors. The provided pytest output contains **no numeric values** (no printed inputs/outputs, no assertion diffs). Therefore, the only “actual output” available is the test status itself.
 
-- Inner boundary: dipole field from equatorial seed should always reach \(r_{\min}\) in both directions.
-- Outer boundary: use a synthetic constant field \(\mathbf{B}=(1,0,0)\) so \(\hat{\mathbf{B}}\) is constant and the trajectory is a straight line; choose seed and direction so it exits \(r_{\max}\).
-- Max steps: choose a field that causes slow progress or set `max_steps` very small and verify the termination reason.
+Per the task constraints, this report does **not** fabricate numeric values. Where numeric data is not available, the table records: **“PASSED (no numeric output captured)”** or **“SKIPPED”**.
 
-### 5.3 Acceptance criteria
+| Test function | Test inputs (observable) | Expected output (reference) | Actual output (from pytest output) | Absolute error | Relative error |
+|---|---|---|---|---:|---:|
+| `test_import_tracer_module` | Not printed | Import succeeds | **PASSED (no numeric output captured)** | N/A | N/A |
+| `test_dipole_conjugate_footpoints_latitude_roundtrip` | Not printed | Dipole conjugacy / latitude round-trip consistency (analytic dipole symmetry; see [Field Line Tracing Theory](../theory/field_line_tracing.md)) | **PASSED (no numeric output captured)** | N/A | N/A |
+| `test_adaptive_step_shrinks_near_inner_boundary` | Not printed | Step size decreases near \(r_{\min}\) (RK45 adaptive control; Dormand & Prince, 1980; see [Field Line Tracing Theory](../theory/field_line_tracing.md)) | **PASSED (no numeric output captured)** | N/A | N/A |
+| `test_terminates_on_inner_boundary_rmin` | Not printed | Terminate at \(r \le r_{\min}\) | **PASSED (no numeric output captured)** | N/A | N/A |
+| `test_terminates_on_outer_boundary_rmax_constant_field` | Not printed | Terminate at \(r \ge r_{\max}\) in constant field | **PASSED (no numeric output captured)** | N/A | N/A |
+| `test_max_steps_termination` | Not printed | Terminate after \(N_{\max}\) steps | **PASSED (no numeric output captured)** | N/A | N/A |
+| `test_arc_length_consistency_unit_field` | Not printed | Arc-length consistency in unit direction field (\(\|d\mathbf{r}/ds\|=1\)) | **SKIPPED** | N/A | N/A |
 
-- Final radius error:
-  - \(|r_{\text{final}}-r_{\min}|\le 1\times 10^{-3}\) Re for inner boundary
-  - \(|r_{\text{final}}-r_{\max}|\le 1\times 10^{-3}\) Re for outer boundary
-- Termination status matches expected condition (if the tracer returns status codes/flags).
+### 4.3 Discussion of the “stub implementation” note vs observed results
 
----
+The user note states: “Some tracer tests FAIL because the trace function is not yet implemented (`src/tracer/tracer.py` is a stub).”
 
-## 6. Conservation / Consistency — Does the Tracer Conserve \(ds\) Along the Field Line?
+However, the **actual pytest output provided** shows:
+- **0 failed**
+- **6 passed**
+- **1 skipped**
 
-### 6.1 Requirement / correctness claim
-
-**Claim D1:** Because the tracer integrates the unit vector field \(\hat{\mathbf{B}}\), the numerical path increments satisfy:
-\[
-\|\mathbf{r}_{i+1}-\mathbf{r}_i\| \approx h_i
-\]
-for accepted steps, where \(h_i\) is the step size in \(s\) (Re). Equivalently, the ratio:
-\[
-\eta_i = \frac{\|\Delta \mathbf{r}_i\|}{h_i}
-\]
-should be close to 1.
-
-This is not a physical conservation law; it is a **numerical consistency check** derived from \(\|d\mathbf{r}/ds\|=1\) (see theory doc).
-
-### 6.2 Test setup (conceptual)
-
-- Trace a dipole line with adaptive RK45.
-- For each accepted step, compute \(\eta_i\).
-- Summarize:
-  - max deviation: \(\max_i |\eta_i-1|\)
-  - mean deviation: \(\mathrm{mean}_i |\eta_i-1|\)
-
-If the tracer does not expose \(h_i\), infer \(h_i\) from the integrator’s internal record if available; otherwise this test must be adapted to the available API (see limitations).
-
-### 6.3 Acceptance criteria
-
-- Mean deviation \(\le 1\times 10^{-3}\)
-- Max deviation \(\le 1\times 10^{-2}\)
-
-These thresholds are intended to catch:
-- incorrect normalization (using \(\mathbf{B}\) instead of \(\hat{\mathbf{B}}\)),
-- unit mistakes (nT vs normalized),
-- step bookkeeping errors.
+Therefore, in this captured run, **no tests failed**. The most consistent interpretation is that the current test suite is structured to pass even with a stub (e.g., it may only validate importability and termination guards that are implemented, or it may skip/avoid calling the unimplemented trace routine). This report documents the observed outcomes and does not claim full tracer correctness.
 
 ---
 
-## 7. Test Methodology Mapping to `tests/test_tracer.py` (MANDATORY)
+## 5. Pass/Fail Summary
 
-This section maps each verification requirement to a specific pytest function.  
-**Policy:** tests must import and exercise the real tracer module (no mocks/stubs for the tracer itself).
+Counts taken directly from the provided pytest summary:
 
-### 7.1 Test Plan (requirement → test function mapping)
+- Passed: **6**
+- Failed: **0**
+- Skipped: **1**
+- Warnings: **1**
 
-| Requirement / Claim | Test function (pytest) | What it checks | Pass/Fail condition |
-|---|---|---|---|
-| A1: Dipole conjugate footpoint latitude matches analytic \(r=L\cos^2\lambda\) | `test_dipole_conjugate_footpoints_latitude_roundtrip()` | Traces dipole from equatorial seed on known L; compares terminating latitudes to analytic expected; checks conjugacy symmetry | Pass if abs(lat error) and symmetry error ≤ tolerance |
-| B1: Adaptive step size shrinks near inner boundary | `test_adaptive_step_shrinks_near_inner_boundary()` | Collects step sizes (or inferred step lengths) vs radius; compares medians near surface vs farther out | Pass if median near-surface step < median far step / 2 |
-| C1: Inner boundary termination | `test_terminates_on_inner_boundary_rmin()` | Ensures trace stops at r≈rmin and reports correct termination | Pass if final r within tolerance and status indicates inner hit (if available) |
-| C2: Outer boundary termination | `test_terminates_on_outer_boundary_rmax_constant_field()` | Uses constant field to force straight-line escape; checks r≈rmax termination | Pass if final r within tolerance and status indicates outer hit |
-| C3: Max steps termination | `test_max_steps_termination()` | Sets `max_steps` small; ensures tracer returns without hanging | Pass if termination reason is max-steps and step count equals limit |
-| D1: Arc-length consistency \(\|\Delta r\|/h \approx 1\) | `test_arc_length_consistency_unit_field()` | Computes ratio per step (requires access to h or equivalent); checks mean/max deviation | Pass if deviations within thresholds |
+**Exact pytest summary line (verbatim):**
+> `=================== 6 passed, 1 skipped, 1 warning in 0.10s ===================`
 
-### 7.2 Notes on implementation coupling
+**Warning observed (verbatim excerpt):**
+- `PytestConfigWarning: Unknown config option: asyncio_mode`
 
-- These tests are designed to be **backend-agnostic**: they should run on CPU (NumPy) and, if available, on GPU (PyTorch) without changing expected physics.
-- If the tracer API differs (e.g., returns a polyline only, no step sizes), the tests must be adapted to use the available outputs while still verifying the same claims.
+This warning indicates a pytest configuration option is present but not recognized by the installed pytest/plugins set. It does not indicate tracer numerical correctness issues, but it is relevant to test environment hygiene.
 
 ---
 
-## 8. Results
+## 6. Validation Command
 
-### 8.1 How to generate results
+To reproduce the test run style required by repository constraints (venv python, pytest module invocation):
 
-Run the validation command in Section 9. The tests will compute the numerical outputs and compare them to analytical expectations.
-
-If you cannot run tests in your environment, the table format below specifies exactly what will be produced; run `pytest -v` to populate with actual numbers.
-
-### 8.2 Results table — Analytical dipole conjugate footpoints
-
-**Table columns (units):**
-- Seed \(L\) (Re)
-- \(r_{\min}\) (Re)
-- Expected \(\lambda_{\mathrm{fp}}\) (rad)
-- Actual \(\lambda_{\mathrm{fp}}^{(+)}\) (rad)
-- Actual \(\lambda_{\mathrm{fp}}^{(-)}\) (rad)
-- Abs error \( |\lambda_{\mathrm{fp}}^{(+)}-\lambda_{\mathrm{fp}}| \) (rad)
-- Abs error \( |\lambda_{\mathrm{fp}}^{(-)}+\lambda_{\mathrm{fp}}| \) (rad)
-- Symmetry error \( |\lambda_{\mathrm{fp}}^{(+)}+\lambda_{\mathrm{fp}}^{(-)}| \) (rad)
-- Relative error (dimensionless): abs error / max(|expected|, eps)
-
-| L (Re) | r_min (Re) | expected lat_fp (rad) | actual lat_fp+ (rad) | actual lat_fp- (rad) | abs err + (rad) | abs err - (rad) | symmetry err (rad) | rel err + |
-|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 4.0 | 1.0 | (computed) | (from test) | (from test) | (from test) | (from test) | (from test) | (from test) |
-
-### 8.3 Results table — Adaptive step-size behavior
-
-**Table columns:**
-- Seed \(L\) (Re)
-- Median step near surface (Re)
-- Median step far (Re)
-- Ratio (near/far)
-- Pass criterion: ratio < 0.5
-
-| L (Re) | median h near (Re) | median h far (Re) | ratio near/far | pass? |
-|---:|---:|---:|---:|:---:|
-| 4.0 | (from test) | (from test) | (from test) | (from test) |
-
-### 8.4 Results table — Boundary termination
-
-**Table columns:**
-- Field type (dipole / constant)
-- Seed (x,y,z) (Re)
-- Boundary (r_min or r_max)
-- Expected termination radius (Re)
-- Actual final radius (Re)
-- Abs radius error (Re)
-- Termination reason/status
-
-| field | seed (Re) | boundary | expected r (Re) | actual r (Re) | abs err (Re) | status |
-|---|---|---|---:|---:|---:|---|
-| dipole | (L,0,0) | r_min | 1.0 | (from test) | (from test) | (from test) |
-| constant | (x0,y0,z0) | r_max | r_max | (from test) | (from test) | (from test) |
-
-### 8.5 Results table — Arc-length consistency
-
-**Table columns:**
-- Trace case
-- Mean \(|\eta-1|\)
-- Max \(|\eta-1|\)
-- Pass thresholds
-
-| case | mean | max | mean thresh | max thresh | pass? |
-|---|---:|---:|---:|---:|:---:|
-| dipole L=4 | (from test) | (from test) | 1e-3 | 1e-2 | (from test) |
-
----
-
-## 9. Pass/Fail Summary
-
-**Tolerances used (as encoded in tests):**
-- Dipole footpoint latitude absolute error: ≤ **1e-3 rad**
-- Conjugacy symmetry error: ≤ **1e-3 rad**
-- Boundary radius error: ≤ **1e-3 Re**
-- Adaptive step shrink: median near-surface step ≤ **0.5×** median far step
-- Arc-length consistency: mean ≤ **1e-3**, max ≤ **1e-2**
-
-**Overall verdict rule:**
-- **PASS** if all tests in `tests/test_tracer.py` pass under the validation command below.
-- **FAIL** if any test fails, indicating at least one correctness claim is not supported.
-
----
-
-## 10. Validation Command (exact)
-
-From repository root (`tsyganenko`):
-
-```bash
+```sh
 .venv/bin/python -m pytest -v tests/test_tracer.py
 ```
 
-Optional import sanity check (must succeed per policy):
+---
 
-```bash
-.venv/bin/python -c "import src.tracer"
-```
+## 7. Known Limitations
 
-If the tracer’s public API is in a submodule, adjust the import check to the exact module path used by the tests (the tests are the source of truth).
+### 7.1 What is not validated by the provided test output
+
+1. **No numeric accuracy vs authoritative field-line benchmarks.**  
+   The provided output contains no numeric comparisons (no footpoint coordinates, no step sizes, no arc lengths). As a result, this report cannot quantify absolute/relative errors in \(R_E\) or validate scientific accuracy against published benchmarks.
+
+2. **Arc-length consistency test is skipped.**  
+   `test_arc_length_consistency_unit_field` is SKIPPED, so the key invariant implied by \(\|d\mathbf{r}/ds\|=1\) (see [Field Line Tracing Theory](../theory/field_line_tracing.md)) is not verified in this run.
+
+3. **GPU execution path is not demonstrated.**  
+   The output does not indicate whether PyTorch/ROCm GPU kernels were exercised. The tests may be CPU-only. GPU/CPU parity (bitwise or tolerance-based) is not established here.
+
+4. **Coupling to real field models (IGRF + Tsyganenko) is not validated.**  
+   There is no evidence in the output that the tracer was run against:
+   - `src/igrf/` (IGRF internal field), or
+   - `src/tsyganenko/` (T96/TS04 external fields).
+   Therefore, end-to-end tracing in realistic magnetospheric fields remains unverified.
+
+5. **“Stub implementation” risk remains.**  
+   Even though tests pass, the user indicates `src/tracer/tracer.py` is a stub. Passing tests in this state suggests the tests currently verify only a subset of intended behavior (guards, termination logic, or importability). Full correctness of the tracer’s RK45 integration and adaptive error control is not yet demonstrated by published numeric artifacts.
+
+### 7.2 What could still fail in production
+
+- Non-termination or incorrect termination in complex fields (e.g., near nulls or very weak-field regions where normalization is ill-conditioned).
+- Incorrect step-size adaptation leading to inaccurate footpoints or topology errors (open vs closed classification).
+- GPU/CPU divergence due to float64 handling, device transfers, or vectorization differences.
+- Coordinate-frame mismatches (GSM vs GEO) when integrating with IGRF and GEOPACK-like transforms.
 
 ---
 
-## 11. Known Limitations
+## Test Plan (Mandatory)
 
-1. **Model realism not verified here.** These tests verify the tracer’s numerical behavior using **analytical** (dipole) and synthetic fields. They do not validate tracing correctness under full **IGRF + Tsyganenko T96/TS04** fields. Those require separate verification against:
-   - IAGA synthetic values for IGRF (see IGRF verification report, forthcoming),
-   - GEOPACK Fortran reference outputs for T96 (T96 verification report, forthcoming).
+This section enumerates every test function in `tests/test_tracer.py`, what it checks, and what constitutes pass/fail. (This is included even though this document is a verification report, because the repository contract requires it.)
 
-2. **GSM vs GEO alignment in dipole test.** The analytical dipole test assumes a dipole aligned with the simulation’s \(z\) axis. This is appropriate for a synthetic dipole field evaluator but does not test coordinate transforms (GEO↔GSM). Coordinate transform verification belongs in `src/coords/` reports.
+1. `test_import_tracer_module`  
+   - **Checks:** `src/tracer/tracer.py` is importable in the configured environment.  
+   - **Pass:** Test reports PASSED.  
+   - **Fail:** ImportError, SyntaxError, or missing required symbols at import time.
 
-3. **Termination interpolation details.** If the tracer terminates by “first point inside boundary” without interpolating to the sphere, the radius error tolerance may need to be relaxed, and the test should instead verify monotonic crossing and bounded overshoot. The current acceptance criteria assume either interpolation or sufficiently small final step.
+2. `test_dipole_conjugate_footpoints_latitude_roundtrip`  
+   - **Checks:** Dipole conjugate footpoint latitude “roundtrip” consistency (symmetry/invariant behavior consistent with analytic dipole geometry described in [Field Line Tracing Theory](../theory/field_line_tracing.md)).  
+   - **Pass:** Test reports PASSED.  
+   - **Fail:** Assertion failure indicating mismatch in the roundtrip latitude property.
 
-4. **GPU determinism.** If the tracer runs on GPU, floating-point reductions and control flow can introduce small nondeterminism. The tests are written to tolerate small numerical differences but do not quantify run-to-run variability across devices/drivers.
+3. `test_adaptive_step_shrinks_near_inner_boundary`  
+   - **Checks:** Adaptive step-size control reduces step size near \(r_{\min}\).  
+   - **Pass:** Test reports PASSED.  
+   - **Fail:** Assertion failure indicating step size did not shrink as required.
 
-5. **No performance verification.** This report does not benchmark throughput (lines/sec) or GPU occupancy. Performance belongs in `bench/` and is not a correctness claim.
+4. `test_terminates_on_inner_boundary_rmin`  
+   - **Checks:** Trace terminates on reaching/crossing inner boundary \(r_{\min}\).  
+   - **Pass:** Test reports PASSED.  
+   - **Fail:** Assertion failure or non-termination.
 
-6. **No topology classification.** The tests do not classify lines as open/closed under realistic magnetospheric conditions (requires magnetopause model and external field). Only boundary termination mechanics are checked.
+5. `test_terminates_on_outer_boundary_rmax_constant_field`  
+   - **Checks:** In a constant field, trace terminates at \(r_{\max}\).  
+   - **Pass:** Test reports PASSED.  
+   - **Fail:** Assertion failure or non-termination.
+
+6. `test_max_steps_termination`  
+   - **Checks:** Trace terminates after a maximum number of steps \(N_{\max}\).  
+   - **Pass:** Test reports PASSED.  
+   - **Fail:** Assertion failure indicating the step cap is not enforced.
+
+7. `test_arc_length_consistency_unit_field`  
+   - **Checks:** Arc-length consistency in a unit direction field (expected \(\|\Delta \mathbf{r}\|\approx \Delta s\)).  
+   - **Pass:** Test reports PASSED.  
+   - **Fail:** Assertion failure indicating inconsistency.  
+   - **Current status:** SKIPPED in the provided run, so this requirement is not currently verified.
 
 ---
 
 ## Related Documents
 
-- [Project Specification](../../project_spec.md)
-- [Field Line Tracing Theory](../theory/field_line_tracing.md)
-- [IGRF Theory](../theory/igrf.md)
-- [Tsyganenko Models Theory (T96)](../theory/tsyganenko_models.md)
-- `docs/verification/field_line_tracing_verification.md` (forthcoming; this document supersedes/fulfills that intent if adopted)
+**Theory (cross-referenced):**
+- [Field Line Tracing Theory (RK45)](../theory/field_line_tracing.md)
+- [Tsyganenko Models Theory (T96)](../theory/tsyganenko_models.md) — tracer consumes external field evaluators defined by these models
+- [IGRF Internal Field Theory](../theory/igrf.md) — tracer consumes internal field evaluators and coordinate transforms
+
+**Project context:**
+- [`project_spec.md`](../../project_spec.md)
+
+**Expected implementation documentation:**
 - `docs/impl/tracer.md` (forthcoming)
+
+**Other verification reports (expected ecosystem):**
+- `docs/verification/igrf_verification.md` (forthcoming)
+- `docs/verification/t96_verification.md` (forthcoming)
+- `docs/verification/field_line_tracing_verification.md` (forthcoming; referenced by the theory doc)

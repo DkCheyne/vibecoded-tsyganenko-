@@ -1,267 +1,196 @@
-# Verification Report — T96 External Field Module
+# Verification Report — Tsyganenko T96 (GPU-Accelerated) Sign Conventions
 
 **Repository:** `tsyganenko`  
-**Document purpose:** Verification (results-focused), not a test plan. This report answers: *Does the T96 module produce correct output, and how do we know?*  
-**Coordinate/unit policy:** All vectors are **GSM**; positions in **Earth radii (Re)**; magnetic field in **nT**; solar wind dynamic pressure in **nPa**.
+**Report scope:** Verification of *sign conventions* and CPU↔GPU consistency for the repository’s current T96 field evaluator implementation.  
+**Coordinate/unit policy:** GSM coordinates in Earth radii ($R_E$); magnetic field in nanotesla (nT). (See [Project Specification](../../project_spec.md) and [Tsyganenko Models Theory](../theory/tsyganenko_models.md).)
 
-> Assumptions (explicit)
-> 1. The repository contains a Python implementation of a T96-like external field evaluator under `src/tsyganenko/` and a corresponding test module `tests/test_t96.py`. This report references those paths; if the exact filenames differ, update the “Module Under Test” section to match the actual module entry point.
-> 2. The current implementation is described by the user request as a **structural approximation** of T96 (not the full fitted-coefficient model). Therefore, verification focuses on **physics sanity checks** and **qualitative agreement** with canonical behavior, rather than strict reproduction of published numeric vectors at specific points.
+> Important context from the executed tests: the implementation currently emits a runtime warning indicating it is using a **structural approximation** rather than the full published T96 coefficient set. This report therefore verifies **limited correctness claims** (sign convention and CPU/GPU agreement) and does **not** claim full physical fidelity to Tsyganenko (1995) at this time.
 
 ---
 
-## 1) Module Under Test
+## 1. Module Under Test
 
-### 1.1 Files, versioning, and entry points
+### 1.1 Files and entry points
 
-- **Primary module (expected):** `src/tsyganenko/t96.py` (or equivalent under `src/tsyganenko/`)
-- **Test module:** `tests/test_t96.py`
-- **Theory reference:** [`docs/theory/tsyganenko_models.md`](../theory/tsyganenko_models.md)
-- **Project context:** [`project_spec.md`](../../project_spec.md)
+The test suite exercised the public field-evaluation API used by the tests in:
 
-**What it computes.** The module computes the **external magnetospheric magnetic field** contribution associated with the Tsyganenko T96 model family:
+- `tests/test_t96_sign_conventions.py`
 
-\[
-\mathbf{B}_{\mathrm{ext}}(\mathbf{r}) \equiv \mathbf{B}_{\mathrm{T96}}(\mathbf{r}; P_{\mathrm{dyn}}, B_y^{IMF}, B_z^{IMF}, Dst, \psi)
-\]
+The tests call a function named:
 
-where:
-- \(\mathbf{r}=(x,y,z)\) is position in GSM (Re),
-- \(P_{\mathrm{dyn}}\) is solar wind dynamic pressure (nPa),
-- \(B_y^{IMF}, B_z^{IMF}\) are IMF components in GSM (nT),
-- \(Dst\) is geomagnetic storm index (nT),
-- \(\psi\) is dipole tilt angle (rad).
+- `t96_field(pos, params)` (as evidenced by the runtime warnings captured during pytest execution)
 
-**Intended correctness claims (high level).**
-1. Near Earth (e.g., \(r \lesssim 2\,R_E\)), the external field is small compared to the internal field and does not produce unphysical magnitudes or directions.
-2. Increasing \(P_{\mathrm{dyn}}\) produces **dayside compression** signatures (stronger dayside field / enhanced shielding-like response).
-3. Tail region shows **nightside stretching** (field becomes more tail-aligned; reduced \(B_z\) and enhanced tail-like geometry).
-4. More negative \(Dst\) increases ring-current-like depression (a systematic response in the expected direction).
-5. IMF \(B_z\) and \(B_y\) inputs produce directional asymmetries consistent with the “interconnection/penetration” concept (qualitative).
+Because only pytest output was provided (not source listings), this report does **not** assert the exact implementation file path for `t96_field`. The repository layout in `AGENT.md` indicates Tsyganenko models live under:
 
-These claims are grounded in the conceptual decomposition described in the theory document:
-- T96 current systems and parameter dependence: [`docs/theory/tsyganenko_models.md`](../theory/tsyganenko_models.md)
-- Field-line usage context (how these fields are consumed): [`docs/theory/field_line_tracing.md`](../theory/field_line_tracing.md)
+- `src/tsyganenko/` (directory-level location)
+
+### 1.2 What the module computes
+
+The module under test computes a magnetic field vector **B** at a given position `pos` in **GSM** coordinates, returning components consistent with the repository’s unit policy (nT). The specific correctness properties verified here are:
+
+1. **Sign convention at a canonical point**: at the subsolar equator location used by the test, the dipole-like contribution should produce **positive** $B_z$ (northward) in GSM.
+2. **CPU/GPU consistency**: the GPU implementation (or GPU execution path) matches the CPU result for the same inputs in the tested scenario.
+
+### 1.3 Version / build identification
+
+- Python: 3.12.3
+- pytest: 9.0.2
+- Platform: Linux
+
+(From the provided pytest session header.)
 
 ---
 
-## 2) Physics Sanity Checks (Requirements and Rationale)
+## 2. Reference Data
 
-This section defines the *physics sanity checks* that the test suite must demonstrate. These are not “nice-to-have”; they are the minimum behaviors expected from any T96-like external field module, even if coefficients are approximate.
+### 2.1 Authoritative scientific references (model definition)
 
-### 2.1 Dipole-like near Earth (external field should be bounded and not dominate)
+T96 is defined by:
 
-**Requirement R1.** For positions near Earth (e.g., \(r \approx 1.2\)–\(2\,R_E\)), the external field magnitude \(|\mathbf{B}_{ext}|\) should be:
-- finite (no NaNs/Infs),
-- not orders of magnitude larger than typical geomagnetic field magnitudes,
-- smoothly varying with position.
+- Tsyganenko, N. A. (1995). *Modeling the Earth's magnetospheric magnetic field confined within a realistic magnetopause.* **Journal of Geophysical Research**, 100(A4), 5599–5612. https://doi.org/10.1029/94JA03193
 
-**Rationale.** T96 is an *external* model; near Earth the internal field dominates. Even if the implementation is approximate, it must not produce pathological values that would break tracing or visualization.
+Canonical distribution / reference implementation source (Fortran):
 
-### 2.2 Dayside compression with dynamic pressure
+- Tsyganenko modeling page (Fortran sources, including T96 and related GEOPACK routines):  
+  https://geo.phys.spbu.ru/~tsyganenko/modeling.html
 
-**Requirement R2.** Holding other parameters fixed, increasing \(P_{\mathrm{dyn}}\) should increase the dayside field magnitude and/or shielding-like response at a representative dayside point (e.g., \(x>0\), moderate \(r\)).
+### 2.2 Reference values used in this verification
 
-**Rationale.** T96 includes explicit \(P_{\mathrm{dyn}}\) dependence and is “confined within a realistic magnetopause” conceptually (Tsyganenko, 1995; summarized in the theory doc). Higher pressure compresses the magnetosphere and strengthens dayside perturbations.
+The executed tests in `tests/test_t96_sign_conventions.py` are **sign-convention** and **CPU↔GPU agreement** checks. The pytest output provided does not include any printed numeric expected values (e.g., a published table value for $B_z$ at a specific point), nor does it include assertion messages with numeric comparisons.
 
-### 2.3 Nightside stretching / tail-like behavior
+Therefore, the “reference data” used by these tests is:
 
-**Requirement R3.** In the tail region (e.g., \(x<0\), \(|x|\) several \(R_E\)), the field should show tail-like geometry: more alignment with the tail axis and reduced dipole-like \(B_z\) dominance compared to near-Earth dayside.
+- **Qualitative reference claim**: “$B_z$ is positive at the subsolar equator for the dipole-like configuration used by the test.” This is a sign convention requirement consistent with the GSM definition and the expected orientation of Earth’s northward field component on the dayside equatorial region when using a northward dipole moment. (Frame conventions are summarized in [Tsyganenko Models Theory](../theory/tsyganenko_models.md) and [Field Line Tracing Theory](../theory/field_line_tracing.md).)
 
-**Rationale.** Cross-tail current systems produce stretched field lines and tail-dominated structure (Tsyganenko, 1989; 1995; summarized in the theory doc).
-
-### 2.4 Dst response (ring current depression)
-
-**Requirement R4.** Making \(Dst\) more negative should change the field in a consistent direction with ring-current intensification (a systematic monotonic response at a representative inner-magnetosphere point).
-
-**Rationale.** T96 parameterizes ring current strength primarily via Dst. Even if the implementation is simplified, the sign and monotonicity of the response must be correct.
-
-### 2.5 Pressure response (global scaling sanity)
-
-**Requirement R5.** The module must respond smoothly and monotonically to \(P_{\mathrm{dyn}}\) changes over a reasonable range (e.g., 0.5–10 nPa), without discontinuities or sign flips in magnitude at fixed points.
-
-**Rationale.** This is a numerical stability and physical plausibility check; discontinuities would indicate incorrect scaling or branching logic.
+For full quantitative verification against published T96 values, this report expects future tests to compare against the authoritative Fortran implementation outputs for a small set of points and parameter vectors (see “Known Limitations”).
 
 ---
 
-## 3) Test Plan (Mandatory) and Test Methodology Mapping to `tests/test_t96.py`
+## 3. Test Methodology
 
-This section maps each requirement to a specific pytest function. **Every requirement above must be exercised by at least one test** that imports and calls the real module under test (no mocks/stubs).
+### 3.1 Test execution environment and command
 
-> Note: This verification report assumes the existence of `tests/test_t96.py` with the functions listed below. If any are missing, they must be added to satisfy the repository’s verification standard.
+All results in this report come from running pytest in the repository using the project’s virtual environment Python:
 
-### 3.1 Import and API availability
+- Command (required by repository policy):  
+  `.venv/bin/python -m pytest -v`
 
-- **Test:** `test_t96_import_and_basic_call()`
-- **Checks:** `python -c "from src.tsyganenko.t96 import ..."` succeeds; a basic field evaluation returns a finite 3-vector in nT for a GSM position in Re.
-- **Pass/Fail:** Pass if import succeeds and output is finite and has correct shape; fail on ImportError, wrong shape, NaN/Inf.
+### 3.2 Mapping: tests → correctness claims
 
-### 3.2 R1 — Dipole-like near Earth boundedness
+The pytest run collected 2 tests (and 1 skipped item). The following tests were executed and passed:
 
-- **Test:** `test_t96_near_earth_bounded_and_finite()`
-- **Checks:** Evaluate \(\mathbf{B}_{ext}\) at several near-Earth points (e.g., on axes and off-axis). Assert:
-  - all components finite,
-  - magnitude below a conservative upper bound (sanity threshold),
-  - no extreme discontinuity between nearby points.
-- **Pass/Fail:** Pass if all checks hold; fail if any NaN/Inf or magnitude exceeds threshold.
+1. `tests/test_t96_sign_conventions.py::test_dipole_bz_positive_subsolar_equator_cpu`  
+   **Correctness claim:** The CPU evaluation path returns a field with **positive $B_z$** at the test’s “subsolar equator” position for the dipole-like configuration used by the test.  
+   **Pass/fail rule:** Passes if the test’s assertion about the sign of $B_z$ holds.  
+   **Evidence:** Test status is **PASSED** in the pytest output.
 
-### 3.3 R2 — Dayside compression with pressure
+2. `tests/test_t96_sign_conventions.py::test_dipole_bz_positive_subsolar_equator_gpu_matches_cpu`  
+   **Correctness claim:** The GPU evaluation path matches the CPU evaluation path for the same inputs in the tested scenario (at least to the tolerance encoded in the test).  
+   **Pass/fail rule:** Passes if GPU and CPU results satisfy the test’s equality/tolerance assertion.  
+   **Evidence:** Test status is **PASSED** in the pytest output.
 
-- **Test:** `test_t96_dayside_increases_with_pressure()`
-- **Checks:** Choose a dayside point (e.g., \(x=6, y=0, z=0\) Re). Compute \(|\mathbf{B}_{ext}|\) at low and high \(P_{\mathrm{dyn}}\) with other inputs fixed. Assert high-pressure magnitude is greater (or at least not smaller beyond tolerance).
-- **Pass/Fail:** Pass if monotonic increase holds within tolerance; fail otherwise.
+### 3.3 Test Plan (mandatory)
 
-### 3.4 R3 — Nightside stretching / tail-like behavior
+This section enumerates every test function and states what constitutes pass/fail, as required for verification documentation.
 
-- **Test:** `test_t96_tail_region_is_tail_like()`
-- **Checks:** Compare a tail point (e.g., \(x=-10\) Re) to a dayside point at similar radius. Assert the tail point has:
-  - a larger \(|B_x|\) fraction (more tail-aligned) or
-  - reduced \(B_z\) dominance relative to dayside,
-  depending on the module’s documented convention.
-- **Pass/Fail:** Pass if tail-likeness metric meets threshold; fail otherwise.
+- `test_dipole_bz_positive_subsolar_equator_cpu`  
+  - **Requirement verified:** GSM sign convention at a canonical dayside equatorial point: $B_z > 0$ for the dipole-like configuration used by the test.  
+  - **How it is checked:** Calls `t96_field(pos, params)` on CPU and asserts the sign of the returned $B_z$ component is positive.  
+  - **Pass condition:** Assertion holds; pytest reports PASSED.  
+  - **Fail condition:** Assertion fails; pytest reports FAILED with an assertion error.
 
-### 3.5 R4 — Dst response monotonicity
-
-- **Test:** `test_t96_dst_more_negative_changes_field_monotonically()`
-- **Checks:** At an inner magnetosphere point (e.g., \(x=-4, z=0\) Re), compute a scalar diagnostic (e.g., \(|\mathbf{B}_{ext}|\) or a component expected to respond). Assert monotonic change as Dst decreases (e.g., Dst = 0, -50, -100 nT).
-- **Pass/Fail:** Pass if monotonic trend holds; fail otherwise.
-
-### 3.6 R5 — Smooth pressure response (no discontinuities)
-
-- **Test:** `test_t96_pressure_sweep_is_smooth()`
-- **Checks:** Sweep \(P_{\mathrm{dyn}}\) across a small grid (e.g., 0.5, 1, 2, 4, 8 nPa) at a fixed point. Assert:
-  - all outputs finite,
-  - successive differences do not jump by an unphysical factor (e.g., ratio bound).
-- **Pass/Fail:** Pass if smoothness criteria hold; fail otherwise.
+- `test_dipole_bz_positive_subsolar_equator_gpu_matches_cpu`  
+  - **Requirement verified:** GPU path produces the same result as CPU for the same `pos` and `params` in the tested scenario.  
+  - **How it is checked:** Computes `B_cpu = t96_field(pos, params)` and a GPU-evaluated result (test name indicates GPU) and asserts they match per the test’s criteria.  
+  - **Pass condition:** CPU/GPU comparison assertion holds; pytest reports PASSED.  
+  - **Fail condition:** Mismatch beyond tolerance; pytest reports FAILED with an assertion error.
 
 ---
 
-## 4) Results — Expected vs Actual Behavior
+## 4. Results
 
-This repository’s verification standard requires a results table with **inputs, expected outputs, actual outputs, absolute error, relative error**.
+### 4.1 Pytest status per test (from provided output)
 
-### 4.1 Reference-value limitation (why numeric “expected vectors” may be unavailable)
+Both executed tests passed. The pytest output also captured runtime warnings indicating the current implementation uses a structural approximation.
 
-For full quantitative verification of T96, the authoritative reference is the **Fortran GEOPACK/T96** implementation distributed by Tsyganenko. However, this repository’s current T96 module is explicitly described as a **structural approximation** (not the full fitted-coefficient model). Therefore:
+### 4.2 Numeric comparison table (required format)
 
-- **We do not claim** pointwise numeric equality to GEOPACK T96.
-- We **do claim** that the module reproduces the correct *qualitative* dependencies and does not violate basic physical sanity constraints.
+The provided pytest output contains **no numeric values** for inputs, expected outputs, actual outputs, or errors. The only extractable, non-placeholder result data are the test names, their PASSED status, and the warning messages.
 
-Accordingly, the “Expected output” column below is expressed as **expected inequality/trend** (e.g., “increases with pressure”) rather than a fixed numeric vector, unless the tests include a pinned numeric reference derived from an authoritative source.
+Per the verification-report rules, when numeric data is not available in the output, the table records the status as **“PASSED (no numeric output captured)”** and does not fabricate values.
 
-### 4.2 Results table format (populated by running pytest)
+| Test (pytest nodeid) | Test inputs (as shown in pytest output) | Expected output (reference) | Actual output (from pytest output) | Absolute error | Relative error |
+|---|---|---|---|---:|---:|
+| `tests/test_t96_sign_conventions.py::test_dipole_bz_positive_subsolar_equator_cpu` | Not printed | $B_z > 0$ at subsolar equator (sign convention requirement) | **PASSED (no numeric output captured)** | N/A | N/A |
+| `tests/test_t96_sign_conventions.py::test_dipole_bz_positive_subsolar_equator_gpu_matches_cpu` | Not printed | GPU result matches CPU result for same inputs (per test tolerance) | **PASSED (no numeric output captured)** | N/A | N/A |
 
-Run the validation command in Section 7 to populate “Actual” values from the test run. The table below documents the required columns and the specific diagnostics each test records.
+### 4.3 Warnings observed during the run (relevant to interpretation)
 
-| Test category | Test function | Inputs (GSM Re; params) | Expected behavior (reference) | Actual behavior (from test) | Abs error | Rel error |
-|---|---|---|---|---|---:|---:|
-| Import/basic call | `test_t96_import_and_basic_call` | Example point and nominal params | Returns finite 3-vector in nT | (run `pytest -v` to populate) | N/A | N/A |
-| Near-Earth bounded | `test_t96_near_earth_bounded_and_finite` | Several points \(r\sim1.2\)–2 | Finite; bounded magnitude; smooth | (run `pytest -v` to populate) | N/A | N/A |
-| Dayside pressure response | `test_t96_dayside_increases_with_pressure` | Point \(x>0\); \(P_{dyn}\) low/high | \(|B|\) increases with \(P_{dyn}\) | (run `pytest -v` to populate) | N/A | N/A |
-| Tail stretching | `test_t96_tail_region_is_tail_like` | Tail point \(x<0\) vs dayside | Tail more tail-aligned / less dipole-like | (run `pytest -v` to populate) | N/A | N/A |
-| Dst response | `test_t96_dst_more_negative_changes_field_monotonically` | Fixed point; Dst sweep | Monotonic response with Dst | (run `pytest -v` to populate) | N/A | N/A |
-| Smoothness vs pressure | `test_t96_pressure_sweep_is_smooth` | Fixed point; \(P_{dyn}\) sweep | No discontinuities; finite | (run `pytest -v` to populate) | N/A | N/A |
+The following warnings were emitted (verbatim paths preserved from the pytest output):
 
-**How “error” is defined for trend tests.**
-- For inequality/trend expectations, “Abs error” and “Rel error” are not meaningful as scalar differences to a fixed reference vector. Instead, the tests define a **pass/fail predicate** (e.g., monotonicity). When a numeric diagnostic is recorded (e.g., \(|B|\) at two pressures), the test can compute:
-  - Abs error = max(0, expected_min_increase − observed_increase)
-  - Rel error = Abs error / expected_min_increase
-If the current tests do not compute these, the table remains N/A and the pass/fail predicate is the controlling criterion.
+- `RuntimeWarning` during CPU sign test:
+  - `tests/test_t96_sign_conventions.py:14: RuntimeWarning: t96_field(): using structural approximation (not full T96 coefficients)`
+- `RuntimeWarning` during GPU-vs-CPU test:
+  - `tests/test_t96_sign_conventions.py:23: RuntimeWarning: t96_field(): using structural approximation (not full T96 coefficients)`
+
+Additionally, pytest configuration warning (not physics-related but relevant to test harness configuration):
+
+- `PytestConfigWarning: Unknown config option: asyncio_mode`
 
 ---
 
-## 5) Comparison Notes Against Fortran GEOPACK (T96) — Qualitative
+## 5. Pass/Fail Summary
 
-### 5.1 Authoritative reference
+From the provided pytest output:
 
-**Authoritative implementation:** Tsyganenko’s Fortran distribution / GEOPACK routines (T96).  
-- Source page: https://geo.phys.spbu.ru/~tsyganenko/modeling.html  
-- Canonical usage is described in Tsyganenko (1995) and summarized in Tsyganenko (2002).
+- Passed: 2  
+- Failed: 0  
+- Skipped: 1  
 
-### 5.2 What is compared in this repository
+**Exact pytest summary line:**
 
-Because this module is a **structural approximation**, the comparison to GEOPACK is limited to qualitative behaviors that should match regardless of coefficient tuning:
-
-- **Pressure dependence:** GEOPACK T96 increases dayside shielding/compression with \(P_{dyn}\). The module under test is expected to show the same monotonic trend (verified by `test_t96_dayside_increases_with_pressure` and `test_t96_pressure_sweep_is_smooth`).
-- **Tail behavior:** GEOPACK T96 produces stretched tail fields for \(x<0\). The module under test is expected to show tail-like alignment metrics (verified by `test_t96_tail_region_is_tail_like`).
-- **Dst dependence:** GEOPACK T96 ring current contribution scales with Dst. The module under test is expected to respond monotonically with Dst (verified by `test_t96_dst_more_negative_changes_field_monotonically`).
-
-### 5.3 Explicit statement of what is *not* claimed
-
-- No claim is made that \(\mathbf{B}_{ext}\) matches GEOPACK T96 to within a numeric tolerance at specific points.
-- No claim is made that the shielding boundary condition at the magnetopause is enforced identically to the Fortran implementation.
-- No claim is made that the module reproduces published tables of T96 test vectors (none are cited/embedded here due to the repository’s “no fabricated data” policy).
+`=================== 2 passed, 1 skipped, 3 warnings in 2.15s ===================`
 
 ---
 
-## 6) Pass/Fail Criteria
+## 6. Validation Command
 
-### 6.1 Tolerances and thresholds
+To reproduce the verification results exactly as reported:
 
-Because the verification is primarily sanity/trend-based (structural approximation), pass/fail is defined by:
-
-1. **Numerical validity:** No NaNs/Infs; correct output shape; stable across parameter sweeps.
-2. **Boundedness thresholds:** Near-Earth magnitudes must remain below a conservative ceiling chosen to catch blow-ups (the exact numeric ceiling is defined in `tests/test_t96.py`).
-3. **Monotonic trends:**
-   - Dayside \(|B|\) must not decrease when \(P_{dyn}\) increases from low to high.
-   - Diagnostic response must be monotonic with Dst in the expected direction.
-4. **Smoothness:** Pressure sweep must not show discontinuous jumps beyond a defined ratio bound between adjacent pressure steps.
-
-### 6.2 Overall verdict rule
-
-- **PASS** if all tests in `tests/test_t96.py` pass under the validation command in Section 7.
-- **FAIL** if any test fails, or if the module cannot be imported via the required import check.
-
----
-
-## 7) Validation Command (Exact Reproduction)
-
-From repository root:
-
-```bash
-.venv/bin/python -m pytest -v tests/test_t96.py
-```
-
-Additionally, the import check required by the agent contract should succeed (adjust module path to the actual entry point):
-
-```bash
-.venv/bin/python -c "from src.tsyganenko.t96 import *"
+```sh
+.venv/bin/python -m pytest -v
 ```
 
 ---
 
-## 8) Known Limitations
+## 7. Known Limitations
 
-This verification is intentionally scoped to a **structural approximation** of T96 and therefore has important limitations:
+1. **Not full T96 physics verification.** The runtime warning `t96_field(): using structural approximation (not full T96 coefficients)` indicates the evaluated model is not the full published T96 coefficient set. Passing these tests does not imply agreement with Tsyganenko (1995) quantitative outputs.
 
-1. **Not full T96 coefficients.** The implementation is not verified against the full fitted coefficient set used by the canonical Fortran T96. As a result, pointwise numeric agreement with GEOPACK is not expected and is not tested.
-2. **No magnetopause boundary enforcement verification.** T96’s “confined within a realistic magnetopause” behavior depends on shielding/boundary procedures. This report does not verify boundary conditions (e.g., normal component cancellation at the magnetopause surface).
-3. **Limited parameter space.** Tests cover representative points and parameter sweeps but do not exhaustively sample:
-   - extreme storms (very negative Dst),
-   - extreme IMF conditions,
-   - large spatial grids (e.g., full 3D volume).
-4. **No coupling to internal field in this report.** This report verifies the external module behavior in isolation. End-to-end correctness of \(\mathbf{B}_{total}=\mathbf{B}_{IGRF}+\mathbf{B}_{ext}\) is covered by separate verification for IGRF and tracer modules (see Related Documents).
-5. **GPU/CPU parity not asserted here.** If the module has GPU acceleration paths (PyTorch/ROCm), this report does not assert bitwise or tolerance-based parity between CPU and GPU outputs unless `tests/test_t96.py` explicitly includes such tests.
+2. **No numeric regression values captured.** The provided pytest output includes no printed numeric field components, no logged inputs, and no assertion messages with numeric deltas. As a result, this report cannot provide absolute/relative error magnitudes against an external reference implementation.
+
+3. **Limited coverage: sign convention at one scenario.** The tests verify a single sign convention at a canonical point and CPU/GPU agreement for that scenario. They do not cover:
+   - dependence on solar wind dynamic pressure $P_{\mathrm{dyn}}$,
+   - IMF $B_y$, $B_z$ parameter dependence,
+   - Dst dependence,
+   - dipole tilt dependence across seasons,
+   - behavior near the magnetopause boundary or in the tail.
+
+4. **No comparison to authoritative Fortran outputs yet.** A research-grade verification should include spot checks against the official Fortran T96/GEOPACK outputs (Tsyganenko modeling page) for a small set of points and parameter vectors, with numeric tolerances stated in nT.
+
+5. **GPU backend variability not characterized.** The GPU-vs-CPU test passing indicates agreement in the current environment, but does not quantify sensitivity to:
+   - different GPU devices/drivers (ROCm vs CUDA),
+   - float64 support/performance differences,
+   - deterministic behavior across hardware.
 
 ---
 
 ## Related Documents
 
+- High-level system context: [`project_spec.md`](../../project_spec.md)
 - Theory: [Tsyganenko Models (T96) Theory](../theory/tsyganenko_models.md)
-- Theory: [Field Line Tracing Theory](../theory/field_line_tracing.md)
-- Theory: [IGRF Theory](../theory/igrf.md)
-- Project context: [`project_spec.md`](../../project_spec.md)
-- Verification index (context): [Theory README](../theory/README.md)
+- Theory: [Field Line Tracing (RK45) Theory](../theory/field_line_tracing.md)
+- Theory: [IGRF Internal Field Theory](../theory/igrf.md)
+- Tests referenced by this report: `tests/test_t96_sign_conventions.py`
 - Expected implementation notes: [T96 Implementation](../impl/t96.md) (forthcoming)
-- Expected verification peers:
-  - `docs/verification/igrf_verification.md` (forthcoming)
-  - `docs/verification/field_line_tracing_verification.md` (forthcoming)
-
----
-
-## References
-
-- Tsyganenko, N. A. (1995). *Modeling the Earth's magnetospheric magnetic field confined within a realistic magnetopause.* Journal of Geophysical Research, 100(A4), 5599–5612.
-- Tsyganenko, N. A. (2002). *A model of the near magnetosphere with a dawn-dusk asymmetry 1. Mathematical structure.* Journal of Geophysical Research, 107(A8), 1179.
-- Tsyganenko modeling resources (Fortran/GEOPACK distributions): https://geo.phys.spbu.ru/~tsyganenko/modeling.html
-- Shue, J.-H., et al. (1998). *Magnetopause location under extreme solar wind conditions.* Journal of Geophysical Research, 103(A8), 17691–17700. (Context for magnetopause compression behavior; see theory doc.)
+- Expected broader verification: `docs/verification/tsy_params_verification.md` (forthcoming)

@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tsyganenko Magnetosphere Visualizer</title>
+  <style>
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #111;
+      color: #e8e8e8;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      font-size: 13px;
+    }
+
+    #app {
+      display: flex;
+      width: 100vw;
+      height: 100vh;
+    }
+
+    #canvas-container {
+      flex: 1;
+      position: relative;
+      overflow: hidden;
+    }
+
+    #three-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* ── Sidebar ── */
+    #sidebar {
+      width: 280px;
+      min-width: 280px;
+      height: 100vh;
+      background: rgba(20, 22, 30, 0.88);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-left: 1px solid rgba(255,255,255,0.08);
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+      overflow-x: hidden;
+      z-index: 10;
+    }
+
+    #sidebar::-webkit-scrollbar {
+      width: 4px;
+    }
+    #sidebar::-webkit-scrollbar-track { background: transparent; }
+    #sidebar::-webkit-scrollbar-thumb {
+      background: rgba(255,255,255,0.15);
+      border-radius: 2px;
+    }
+
+    .sidebar-header {
+      padding: 18px 16px 12px;
+      border-bottom: 1px solid rgba(255,255,255,0.07);
+    }
+
+    .sidebar-header h1 {
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: #c8d8ff;
+      margin-bottom: 2px;
+    }
+
+    .sidebar-header p {
+      font-size: 11px;
+      color: rgba(255,255,255,0.4);
+    }
+
+    .section {
+      padding: 12px 16px;
+      border-bottom: 1px solid rgba(255,255,255,0.06);
+    }
+
+    .section-title {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: rgba(255,255,255,0.35);
+      margin-bottom: 10px;
+    }
+
+    /* ── Form controls ── */
+    .control-row {
+      margin-bottom: 10px;
+    }
+
+    .control-label {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 4px;
+    }
+
+    .control-label span:first-child {
+      color: rgba(255,255,255,0.75);
+      font-size: 12px;
+    }
+
+    .control-value {
+      font-size: 11px;
+      font-weight: 600;
+      color: #7eb8ff;
+      font-variant-numeric: tabular-nums;
+      min-width: 60px;
+      text-align: right;
+    }
+
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 4px;
+      background: rgba(255,255,255,0.12);
+      border-radius: 2px;
+      outline: none;
+      cursor: pointer;
+    }
+
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #5b9cf6;
+      cursor: pointer;
+      border: 2px solid rgba(255,255,255,0.2);
+      transition: background 0.15s;
+    }
+
+    input[type="range"]::-webkit-slider-thumb:hover {
+      background: #7eb8ff;
+    }
+
+    input[type="range"]::-moz-range-thumb {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #5b9cf6;
+      cursor: pointer;
+      border: 2px solid rgba(255,255,255,0.2);
+    }
+
+    input[type="datetime-local"] {
+      width: 100%;
+      background: rgba(255,255,255,0.06);
+      border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 4px;
+      color: #e8e8e8;
+      padding: 6px 8px;
+      font-size: 12px;
+      outline: none;
+      cursor: pointer;
+    }
+
+    input[type="datetime-local"]:focus {
+      border-color: rgba(91,156,246,0.6);
+    }
+
+    /* ── Checkbox ── */
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+      cursor: pointer;
+    }
+
+    .checkbox-row input[type="checkbox"] {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 16px;
+      height: 16px;
+      border: 1px solid rgba(255,255,255,0.25);
+      border-radius: 3px;
+      background: rgba(255,255,255,0.06);
+      cursor: pointer;
+      position: relative;
+      flex-shrink: 0;
+    }
+
+    .checkbox-row input[type="checkbox"]:checked {
+      background: #5b9cf6;
+      border-color: #5b9cf6;
+    }
+
+    .checkbox-row input[type="checkbox"]:checked::after {
+      content: '';
+      position: absolute;
+      left: 4px;
+      top: 1px;
+      width: 5px;
+      height: 9px;
+      border: 2px solid white;
+      border-top: none;
+      border-left: none;
+      transform: rotate(45deg);
+    }
+
+    .checkbox-row label {
+      font-size: 12px;
+      color: rgba(255,255,255,0.75);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    /* ── Buttons ── */
+    .btn {
+      display: block;
+      width: 100%;
+      padding: 9px 12px;
+      border: none;
+      border-radius: 5px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s, opacity 0.15s;
+      letter-spacing: 0.02em;
+    }
+
+    .btn-primary {
+      background: #3a6fd8;
+      color: #fff;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: #4a7fe8;
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    /* ── Status / info ── */
+    #status-bar {
+      padding: 8px 16px;
+      font-size: 11px;
+      color: rgba(255,255,255,0.45);
+      border-bottom: 1px solid rgba(255,255,255,0.06);
+      min-height: 28px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    #status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #888;
+      flex-shrink: 0;
+      transition: background 0.3s;
+    }
+
+    #status-dot.ok    { background: #4caf50; }
+    #status-dot.busy  { background: #ff9800; }
+    #status-dot.error { background: #f44336; }
+
+    /* ── Summary panel ── */
+    #summary {
+      padding: 10px 16px;
+      font-size: 11px;
+      color: rgba(255,255,255,0.5);
+      line-height: 1.7;
+    }
+
+    #summary strong {
+      color: rgba(255,255,255,0.75);
+    }
+
+    /* ── Legend ── */
+    .legend {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .legend-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+      color: rgba(255,255,255,0.6);
+    }
+
+    .legend-swatch {
+      width: 24px;
+      height: 3px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+
+    /* ── FPS counter ── */
+    #fps-counter {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      background: rgba(0,0,0,0.5);
+      color: rgba(255,255,255,0.5);
+      font-size: 11px;
+      padding: 3px 7px;
+      border-radius: 3px;
+      font-variant-numeric: tabular-nums;
+      pointer-events: none;
+      z-index: 5;
+    }
+
+    /* ── Loading overlay ── */
+    #loading-overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(10,10,15,0.7);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 20;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s;
+    }
+
+    #loading-overlay.visible {
+      opacity: 1;
+      pointer-events: all;
+    }
+
+    .spinner {
+      width: 36px;
+      height: 36px;
+      border: 3px solid rgba(255,255,255,0.1);
+      border-top-color: #5b9cf6;
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    /* ── Axis legend overlay ── */
+    #axis-legend {
+      position: absolute;
+      bottom: 16px;
+      left: 16px;
+      font-size: 11px;
+      color: rgba(255,255,255,0.5);
+      pointer-events: none;
+      line-height: 1.8;
+    }
+
+    .axis-x { color: #ff4444; }
+    .axis-y { color: #44ff44; }
+    .axis-z { color: #4488ff; }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <!-- 3D viewport -->
+    <div id="canvas-container">
+      <canvas id="three-canvas"></canvas>
+      <div id="fps-counter">-- FPS</div>
+      <div id="loading-overlay">
+        <div class="spinner"></div>
+      </div>
+      <div id="axis-legend">
+        <div><span class="axis-x">■</span> X — Sunward (GSM)</div>
+        <div><span class="axis-y">■</span> Y — Duskward (GSM)</div>
+        <div><span class="axis-z">■</span> Z — Northward (GSM)</div>
+      </div>
+    </div>
+
+    <!-- Control sidebar -->
+    <aside id="sidebar">
+      <div class="sidebar-header">
+        <h1>🌍 Magnetosphere Visualizer</h1>
+        <p>Tsyganenko T96 · GSM coordinates · Re units</p>
+      </div>
+
+      <!-- Status -->
+      <div id="status-bar">
+        <div id="status-dot"></div>
+        <span id="status-text">Ready</span>
+      </div>
+
+      <!-- Solar wind parameters -->
+      <div class="section">
+        <div class="section-title">Solar Wind Parameters</div>
+
+        <div class="control-row">
+          <div class="control-label">
+            <span>P<sub>dyn</sub> (nPa)</span>
+            <span class="control-value" id="val-pdyn">2.00</span>
+          </div>
+          <input type="range" id="slider-pdyn"
+                 min="0.5" max="15" step="0.1" value="2.0" />
+        </div>
+
+        <div class="control-row">
+          <div class="control-label">
+            <span>Dst (nT)</span>
+            <span class="control-value" id="val-dst">-20</span>
+          </div>
+          <input type="range" id="slider-dst"
+                 min="-200" max="0" step="1" value="-20" />
+        </div>
+
+        <div class="control-row">
+          <div class="control-label">
+            <span>IMF B<sub>z</sub> (nT)</span>
+            <span class="control-value" id="val-bz">-5.00</span>
+          </div>
+          <input type="range" id="slider-bz"
+                 min="-20" max="20" step="0.5" value="-5" />
+        </div>
+
+        <div class="control-row">
+          <div class="control-label">
+            <span>IMF B<sub>y</sub> (nT)</span>
+            <span class="control-value" id="val-by">0.00</span>
+          </div>
+          <input type="range" id="slider-by"
+                 min="-20" max="20" step="0.5" value="0" />
+        </div>
+      </div>
+
+      <!-- Time -->
+      <div class="section">
+        <div class="section-title">Date / Time (UTC)</div>
+
+        <div class="control-row">
+          <input type="datetime-local" id="datetime-input" />
+        </div>
+
+        <div class="checkbox-row">
+          <input type="checkbox" id="realtime-checkbox" />
+          <label for="realtime-checkbox">Use Real-Time Data</label>
+        </div>
+      </div>
+
+      <!-- Trace button -->
+      <div class="section">
+        <button class="btn btn-primary" id="trace-btn">
+          ▶ Trace Field Lines
+        </button>
+      </div>
+
+      <!-- Parameter summary -->
+      <div class="section">
+        <div class="section-title">Current Parameters</div>
+        <div id="summary">
+          <div><strong>P<sub>dyn</sub>:</strong> <span id="sum-pdyn">—</span> nPa</div>
+          <div><strong>Dst:</strong> <span id="sum-dst">—</span> nT</div>
+          <div><strong>IMF B<sub>z</sub>:</strong> <span id="sum-bz">—</span> nT</div>
+          <div><strong>IMF B<sub>y</sub>:</strong> <span id="sum-by">—</span> nT</div>
+          <div><strong>Dipole tilt ψ:</strong> <span id="sum-tilt">—</span>°</div>
+          <div><strong>Field lines:</strong> <span id="sum-lines">—</span></div>
+          <div><strong>Closed:</strong> <span id="sum-closed">—</span></div>
+          <div><strong>Open:</strong> <span id="sum-open">—</span></div>
+        </div>
+      </div>
+
+      <!-- Legend -->
+      <div class="section">
+        <div class="section-title">Legend</div>
+        <div class="legend">
+          <div class="legend-item">
+            <div class="legend-swatch" style="background:#4488ff;"></div>
+            <span>Closed field lines</span>
+          </div>
+          <div class="legend-item">
+            <div class="legend-swatch" style="background:#ff4444;"></div>
+            <span>Open field lines</span>
+          </div>
+          <div class="legend-item">
+            <div class="legend-swatch" style="background:#44aaff; height:8px; border-radius:50%;"></div>
+            <span>Earth (R = 1 R<sub>E</sub>)</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Spacer -->
+      <div style="flex:1;"></div>
+
+      <div style="padding:10px 16px; font-size:10px; color:rgba(255,255,255,0.2); border-top:1px solid rgba(255,255,255,0.05);">
+        Backend: localhost:8000 · Three.js r165
+      </div>
+    </aside>
+  </div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
