@@ -1,0 +1,32 @@
+\section{IGRF Internal Field Model}
+
+\subsection{Scope and status}
+This chapter will document the International Geomagnetic Reference Field (IGRF)
+internal field model, including the spherical harmonic potential formulation,
+time dependence, and numerically stable evaluation strategies suitable for GPU
+acceleration (Alken et al., 2021). Although the simulation uses GSM as the primary
+frame, IGRF is naturally defined in an Earth-fixed geocentric frame and must be
+rotated into GSM using time-dependent coordinate transforms (Russell, 1971;
+Hapgood, 1992).
+
+\subsection{Current source of truth}
+For the full theory content, see:
+\begin{itemize}
+  \item \texttt{docs/theory/igrf.md}
+\end{itemize}
+
+\subsection{Implementation linkage}
+Implementation notes are expected to live in:
+\begin{itemize}
+  \item \texttt{docs/impl/igrf.md} (forthcoming)
+\end{itemize}
+
+\subsection{Verification linkage}
+Verification reports are expected to live in:
+\begin{itemize}
+  \item \texttt{docs/verification/igrf\_verification.md} (forthcoming)
+\end{itemize}
+
+\subsection{Key references}
+The canonical reference for IGRF-13 is Alken et al.\ (2021). Coordinate transform
+conventions are described by Russell (1971) and Hapgood (1992).

@@ -1,0 +1,32 @@
+\section{Field Line Tracing}
+
+\subsection{Scope and status}
+This chapter will document the numerical integration of magnetic field lines as
+integral curves of the magnetic field direction in GSM coordinates. The intended
+method is an adaptive explicit Runge--Kutta scheme (RK45/Dormand--Prince) applied
+to the direction field $\hat{\bm{B}}=\bm{B}/\|\bm{B}\|$, with termination at an
+inner spherical boundary (nominally $r=1\,R_E$) and an outer boundary (model- and
+use-case-dependent).
+
+\subsection{Current source of truth}
+For the full theory content, see:
+\begin{itemize}
+  \item \texttt{docs/theory/field\_line\_tracing.md}
+\end{itemize}
+
+\subsection{Implementation linkage}
+Implementation notes are expected to live in:
+\begin{itemize}
+  \item \texttt{docs/impl/tracer.md} (forthcoming)
+\end{itemize}
+
+\subsection{Verification linkage}
+Verification reports are expected to live in:
+\begin{itemize}
+  \item \texttt{docs/verification/field\_line\_tracing\_verification.md} (forthcoming)
+\end{itemize}
+
+\subsection{Key references}
+Coordinate conventions: Russell (1971), Hapgood (1992). External field context:
+Tsyganenko (1995), Tsyganenko and Sitnov (2005). Numerical ODE integration method:
+Dormand and Prince (1980) (not yet included in \texttt{references.bib}).

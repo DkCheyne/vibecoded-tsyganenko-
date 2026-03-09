@@ -11,9 +11,16 @@ REQUIRED SECTIONS:
 3. **Test Methodology** — which pytest functions exercise which requirements.
    Map each test to a specific correctness claim.
 4. **Results** — a table showing test inputs, expected outputs (from reference),
-   actual outputs, absolute error, relative error. If you cannot run the tests,
-   describe the table format and say "run `pytest -v` to populate."
-5. **Pass/Fail Summary** — tolerances used, overall verdict
+   actual outputs, absolute error, relative error.
+   **YOU MUST USE THE ACTUAL TEST OUTPUT PROVIDED IN THE PROMPT.** Parse the
+   pytest -v output to extract PASSED/FAILED status for each test. Extract
+   any numeric values printed by tests (assertion messages, print output).
+   Do NOT use placeholders like "(from test)", "(from run)", "(computed)",
+   or "TBD". If a test passed, say "PASSED". If it failed, quote the error.
+   If numeric data is not available in the output, say "PASSED (no numeric
+   output captured)" — never use "(from test)" or similar filler text.
+5. **Pass/Fail Summary** — total passed, failed, skipped counts FROM THE REAL
+   OUTPUT. Include the exact pytest summary line.
 6. **Validation Command** — exact shell command to reproduce
 7. **Known Limitations** — what is NOT tested, what could fail, caveats
 
@@ -29,12 +36,16 @@ TEST PLAN (MANDATORY — do NOT skip):
 
 QUALITY STANDARD:
 - Minimum 100 lines of substantive content
-- NO placeholders, NO "TBD", NO empty sections
-- Error tables must have real column headers and at least describe expected format
+- **ABSOLUTELY NO PLACEHOLDERS.** The following patterns are BANNED and will
+  cause your output to be rejected: "(from test)", "(from run)", "(computed)",
+  "(fill)", "(from pytest output)", "TBD", "[TO BE FILLED]", "placeholder".
+- Error tables must have real column headers and REAL data from the test output.
 - Every claim must be traceable to a source or a test function name
 - Cross-reference the corresponding theory document in docs/theory/
 - Cross-reference the implementation doc in docs/impl/ if one exists
 - Include a "Related Documents" section at the bottom
+- The pass/fail summary must include the EXACT pytest summary line, e.g.:
+  "22 passed, 1 warning in 0.12s"
 
 Hard constraints:
 - All tests use .venv/bin/python -m pytest

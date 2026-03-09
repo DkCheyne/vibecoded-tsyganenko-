@@ -1,0 +1,15 @@
+\subsection*{Chapter status}
+This is a compiling stub chapter. The full implementation documentation is maintained under
+\texttt{docs/impl/} and the high-level system architecture is described in \texttt{project\_spec.md}.
+
+\subsection*{Where the full content lives}
+See:
+\begin{itemize}
+  \item \texttt{project\_spec.md} (system architecture and module layout)
+  \item \texttt{docs/impl/} (implementation white papers; some may be forthcoming)
+\end{itemize}
+
+\subsection*{Minimal context}
+The implementation targets GPU acceleration via PyTorch (ROCm/CUDA) with a CPU fallback path, and
+supports real-time ingestion of solar wind parameters for driving Tsyganenko external models
+\citep{Tsyganenko1995,TsyganenkoSitnov2005}.

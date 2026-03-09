@@ -18,5 +18,5 @@ implementation in `src/` and the verification reports in `docs/verification/`.
 ## Related Documents
 
 - [Project Specification](../../project_spec.md)
-- [Verification Reports](../verification/coords_dipole_tilt_verification.md)
-- [Verification Reports](../verification/tsy_params_verification.md)
+- [Coordinate Transform Verification](../verification/coords_dipole_tilt_verification.md)
+- [Tsyganenko Parameter Verification](../verification/tsy_params_verification.md) (forthcoming)

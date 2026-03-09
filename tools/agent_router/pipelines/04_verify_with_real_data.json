@@ -1,0 +1,42 @@
+{
+  "name": "Phase 4: Verification Docs with Real Test Output",
+  "description": "Rewrite verification reports using ACTUAL pytest output — no placeholders.",
+  "phases": [
+    {
+      "id": "verify_igrf_real",
+      "task": "verification",
+      "request": "Rewrite docs/verification/igrf_verification.md with REAL test results. Here is the ACTUAL pytest output from running the IGRF test suite:\n\n```\nSEE_TEST_OUTPUT_IGRF\n```\n\nReplace the ENTIRE file. Every row in the results table must use data from the test output above. Do NOT use placeholders like '(from test)' or '(fill)'. If a test passed, write PASSED. If it has numeric output, include the numbers. Include the exact pytest summary line in the pass/fail section. The file MUST NOT contain any of these banned strings: '(from test)', '(fill)', '(from run)', '(computed)', 'TBD', '[TO BE FILLED]'.",
+      "test_cmd": ".venv/bin/python -m pytest tests/test_igrf.py -v",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": []
+    },
+    {
+      "id": "verify_coords_real",
+      "task": "verification",
+      "request": "Rewrite docs/verification/coords_verification.md with REAL test results. Here is the ACTUAL pytest output from running the coordinates test suite:\n\n```\nSEE_TEST_OUTPUT_COORDS\n```\n\nReplace the ENTIRE file. Every row in the results table must use data from the test output above. Do NOT use placeholders. Include the exact pytest summary line. The file MUST NOT contain any banned placeholder strings.",
+      "test_cmd": ".venv/bin/python -m pytest tests/test_coords.py -v",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": []
+    },
+    {
+      "id": "verify_t96_real",
+      "task": "verification",
+      "request": "Rewrite docs/verification/t96_verification.md with REAL test results. Here is the ACTUAL pytest output from running the T96 test suite:\n\n```\nSEE_TEST_OUTPUT_T96\n```\n\nReplace the ENTIRE file. Every row in the results table must use data from the test output above. Do NOT use placeholders. Include the exact pytest summary line. The file MUST NOT contain any banned placeholder strings.",
+      "test_cmd": ".venv/bin/python -m pytest tests/test_t96.py tests/test_t96_sign_conventions.py tests/test_tsyganenko.py -v",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": []
+    },
+    {
+      "id": "verify_tracer_real",
+      "task": "verification",
+      "request": "Rewrite docs/verification/tracer_verification.md with REAL test results. Here is the ACTUAL pytest output from running the tracer test suite:\n\n```\nSEE_TEST_OUTPUT_TRACER\n```\n\nNote: Some tracer tests FAIL because the trace function is not yet implemented (src/tracer/tracer.py is a stub). Document this honestly — show which tests passed and which failed, and state that the tracer implementation is pending. Do NOT use placeholders. Include the exact pytest summary line.",
+      "test_cmd": ".venv/bin/python -m pytest tests/test_tracer.py -v",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": []
+    }
+  ]
+}

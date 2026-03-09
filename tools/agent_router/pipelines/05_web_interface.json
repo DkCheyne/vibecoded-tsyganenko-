@@ -1,0 +1,23 @@
+{
+  "name": "Phase 5: Web Visualization Interface",
+  "description": "Build the FastAPI backend and Three.js frontend for interactive magnetosphere visualization.",
+  "phases": [
+    {
+      "id": "server_app",
+      "task": "implement_code",
+      "request": "Implement the FastAPI server at src/server/app.py. This is the backend for a 3D magnetosphere visualization. Requirements:\n\n1. FastAPI app with these endpoints:\n   - GET /api/status — returns server health and loaded model info\n   - POST /api/trace — accepts JSON body with solar wind params (pdyn, dst, by_imf, bz_imf) and optional datetime (ISO format string, default=now). Runs field line tracer with those params and returns JSON with trace data.\n   - GET /api/params/defaults — returns default quiet/storm parameter sets\n   - WebSocket /ws/stream — streams trace data as JSON when params change\n   - GET / — serves the static frontend from src/web/dist/\n\n2. The /api/trace endpoint must:\n   - Accept optional 'datetime' field (ISO string like '2024-06-21T12:00:00Z'). If missing, use current UTC time.\n   - Accept optional 'n_lines' (default 24) for number of field lines.\n   - Compute dipole tilt from datetime using src.coords.transforms.dipole_tilt\n   - Create seed points using src.tracer.tracer.make_dipole_seeds with latitudes from -75 to 75 degrees\n   - Trace field lines through combined IGRF + T96 field (or just dipole if T96 not ready)\n   - Return JSON: {field_lines: [{points: [[x,y,z],...], closed: bool},...], params: {...}, datetime: str}\n\n3. Include CORS middleware for local dev (allow all origins).\n4. Add src/server/__init__.py re-exports.\n5. Write tests/test_server.py testing the /api/trace and /api/status endpoints using TestClient.\n\nThe server should be runnable with: uvicorn src.server.app:app --reload --port 8000\n\nDo NOT write the frontend — only the Python backend. Use existing modules:\n- from src.coords.transforms import dipole_tilt\n- from src.tracer.tracer import trace_field_line, TracerConfig, make_dipole_seeds\n- from src.tsyganenko.params import TsyParams\n- from src.igrf.igrf import igrf_field (if available, otherwise use a dipole fallback)",
+      "test_cmd": ".venv/bin/python -m pytest tests/test_server.py -v",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": []
+    },
+    {
+      "id": "frontend_app",
+      "task": "viz",
+      "request": "Build the Three.js frontend for the magnetosphere visualization. This is a single-page app that connects to the FastAPI backend.\n\nFiles to create:\n\n1. src/web/index.html — HTML entry point. Include a full-viewport canvas, a sidebar panel for controls, and script tag for main.ts.\n\n2. src/web/src/main.ts — App bootstrap:\n   - Initialize Three.js scene with WebGLRenderer (not WebGPU yet — WebGL for compatibility)\n   - OrbitControls for camera\n   - Add Earth sphere (radius=1, blue/green textured or solid blue with wireframe continents)\n   - Add axis helpers (X=red sunward, Y=green duskward, Z=blue northward)\n   - Ambient + directional light from sun direction\n   - Connect to backend via fetch('/api/trace') and display field lines\n\n3. src/web/src/fieldlines.ts — Field line rendering:\n   - Accept array of field lines [{points: [[x,y,z],...], closed: bool},...]\n   - Render each as a THREE.Line or TubeGeometry\n   - Color by closed (blue) vs open (red) status\n   - Update function that clears old lines and draws new ones\n\n4. src/web/src/controls.ts — Control panel:\n   - Sliders for: Pdyn (0.5-15 nPa), Dst (0 to -200 nT), IMF Bz (-20 to +20 nT), IMF By (-20 to +20 nT)\n   - DateTime picker input (default: current UTC)\n   - 'Use Real-Time' checkbox that auto-fetches current params\n   - 'Trace' button that calls /api/trace with current slider/date values\n   - Display current tilt angle and parameter summary\n   - On slider change or button click, fetch new traces and update display\n\n5. Update src/web/package.json if needed (three.js, @types/three already listed).\n\nThe app should work by:\n   cd src/web && npm install && npm run dev\nand connecting to http://localhost:5173 (vite dev server) with the FastAPI backend on port 8000.\n\nStyle: dark background (#111), white text, modern clean UI. The control panel should be a translucent sidebar.\n\nDo NOT use React/Vue/Svelte — plain TypeScript + Three.js only.",
+      "max_retries": 1,
+      "review": true,
+      "depends_on": ["server_app"]
+    }
+  ]
+}

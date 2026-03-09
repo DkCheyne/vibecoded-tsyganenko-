@@ -1,0 +1,25 @@
+\section{Implementation: Data Pipeline (Solar Wind and Indices)}
+
+\subsection{Scope and status}
+This chapter will describe the ingestion and conditioning of solar wind and
+geomagnetic index inputs required by Tsyganenko-class models, including dynamic
+pressure, IMF components in GSM, and activity indices such as Dst/SYM-H. It will
+cover data sources, caching, staleness handling, and parameter derivations.
+
+\subsection{Current source of truth}
+Implementation details are expected to be documented in:
+\begin{itemize}
+  \item \texttt{docs/impl/data\_pipeline.md} (forthcoming)
+\end{itemize}
+
+\subsection{Related modules}
+\begin{itemize}
+  \item \texttt{src/ingest/}
+  \item \texttt{src/server/}
+\end{itemize}
+
+\subsection{Verification linkage}
+Verification reports are expected to live in:
+\begin{itemize}
+  \item \texttt{docs/verification/ingest\_verification.md} (forthcoming)
+\end{itemize}

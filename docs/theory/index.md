@@ -1,19 +1,37 @@
-# Theory White Papers
+# Theory White Papers (Index)
 
-This section contains the **physics and numerical-methods theory** underlying the GPU-accelerated Tsyganenko-class magnetospheric field simulation. The documents here define the governing equations, coordinate and unit conventions (with **GSM** as the primary frame), and the mathematical structure of the internal (IGRF) and external (Tsyganenko) field components, as well as the field-line tracing formulation used throughout the repository.
+This section contains the **theoretical foundations** for the GPU-accelerated Tsyganenko-class magnetospheric field simulation described in [`project_spec.md`](../../project_spec.md). Each white paper is written to be implementation-oriented: it defines the governing equations, coordinate and unit conventions (GSM primary), and numerical considerations needed to implement and verify the corresponding module in `src/`. These documents are intended to be read alongside the implementation notes in [`docs/impl/`](../impl/index.md) and the module-level verification reports in [`docs/verification/`](../verification/index.md).
 
-## White papers (theory)
+## Theory white papers (5)
 
-1. [`igrf.md`](./igrf.md) — Internal geomagnetic field via the IGRF spherical-harmonic potential, including coefficient time dependence and GEO→GSM usage notes.
-2. [`tsyganenko_models.md`](./tsyganenko_models.md) — External field modeling with Tsyganenko-class models (focus on T96 structure, inputs, and magnetopause confinement).
-3. [`field_line_tracing.md`](./field_line_tracing.md) — Field-line ODE formulation and adaptive RK45 (Dormand–Prince) integration with termination criteria.
-4. [`_template.md`](./_template.md) — House style and required sections for theory white papers (MathJax, notation tables, validation, bibliography).
-5. [`README.md`](./README.md) — Section-level notes and conventions specific to `docs/theory/` (how these papers relate to implementation and verification).
+1. **[IGRF-13/IGRF-14 Internal Geomagnetic Field Model](./igrf.md)**  
+   Spherical-harmonic potential formulation of the internal field, coefficient time interpolation, and numerically stable evaluation strategy (with GEO→GSM context).
 
----
+2. **[Tsyganenko T96 External Magnetic Field Model](./tsyganenko_models.md)**  
+   Modular decomposition of the external field into current systems, parameter dependence, and magnetopause confinement context (paired with Shue et al. magnetopause).
 
-## Navigation
+3. **[Field Line Tracing in Tsyganenko-Class Models](./field_line_tracing.md)**  
+   Field-line ODE formulation and adaptive RK45 (Dormand–Prince) integration theory for tracing in GSM with robust termination logic.
 
-- Up: [`docs/README.md`](../README.md)
-- Next: [`docs/impl/index.md`](../impl/index.md)
-- Next: [`docs/verification/index.md`](../verification/index.md)
+4. **[Coordinate Systems and Transformations (GEO/GSE/GSM/SM)](./coords.md)**  
+   Canonical definitions and time-dependent rotations used to move between Earth-fixed and solar-wind-aligned frames (Russell, 1971; Hapgood, 1992).
+
+5. **[Magnetopause and Bow Shock Geometry](./boundaries.md)**  
+   Boundary surfaces used for “inside/outside” logic and visualization, including Shue et al. (1998) magnetopause parameterization and related geometric quantities.
+
+## How to use this section
+
+- Start with the high-level system and physics overview in [`project_spec.md`](../../project_spec.md).
+- For any module you are implementing or reviewing, read the relevant theory white paper here, then consult:
+  - the corresponding implementation white paper in [`docs/impl/`](../impl/index.md), and
+  - the corresponding verification report in [`docs/verification/`](../verification/index.md).
+
+## Related Documents
+
+**Referenced by this index**
+- [Implementation White Papers](../impl/index.md)
+- [Verification Reports](../verification/index.md)
+- [Project Specification](../../project_spec.md)
+
+**Documents that depend on this index**
+- [Docs Overview](../README.md)

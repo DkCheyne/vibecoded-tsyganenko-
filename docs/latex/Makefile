@@ -3,37 +3,47 @@
 # Build the LaTeX technical report.
 #
 # Usage:
-#   make        # build PDF
-#   make clean  # remove build artifacts
+#   make            # build main.pdf
+#   make clean      # remove build artifacts
+#   make distclean  # remove artifacts + PDF
 #
 # Notes:
 # - Prefers latexmk if available; otherwise uses pdflatex + bibtex.
-# - Output PDF: main.pdf
+# - Run from docs/latex/ (this Makefile assumes main.tex is in the same dir).
 
-TEX=main.tex
-PDF=main.pdf
+TEX=main
+PDF=$(TEX).pdf
 
 LATEXMK := $(shell command -v latexmk 2>/dev/null)
 PDFLATEX := $(shell command -v pdflatex 2>/dev/null)
 BIBTEX := $(shell command -v bibtex 2>/dev/null)
 
-.PHONY: all clean
+.PHONY: all clean distclean
 
 all: $(PDF)
 
-$(PDF): $(TEX) chapters/*.tex references.bib
-ifeq ($(LATEXMK),)
-	@echo "latexmk not found; using pdflatex + bibtex."
-	@if [ -z "$(PDFLATEX)" ]; then echo "Error: pdflatex not found in PATH."; exit 1; fi
-	@if [ -z "$(BIBTEX)" ]; then echo "Error: bibtex not found in PATH."; exit 1; fi
-	pdflatex -interaction=nonstopmode -halt-on-error $(TEX)
-	bibtex main
-	pdflatex -interaction=nonstopmode -halt-on-error $(TEX)
-	pdflatex -interaction=nonstopmode -halt-on-error $(TEX)
+$(PDF): $(TEX).tex references.bib $(wildcard chapters/*.tex)
+ifdef LATEXMK
+	latexmk -pdf -interaction=nonstopmode -halt-on-error $(TEX).tex
 else
-	@echo "Using latexmk."
-	latexmk -pdf -interaction=nonstopmode -halt-on-error -bibtex $(TEX)
+ifndef PDFLATEX
+	$(error "pdflatex not found; install TeX Live or MikTeX, or install latexmk")
+endif
+ifndef BIBTEX
+	$(error "bibtex not found; install TeX Live or MikTeX")
+endif
+	pdflatex -interaction=nonstopmode -halt-on-error $(TEX).tex
+	bibtex $(TEX)
+	pdflatex -interaction=nonstopmode -halt-on-error $(TEX).tex
+	pdflatex -interaction=nonstopmode -halt-on-error $(TEX).tex
 endif
 
 clean:
-	@rm -f *.aux *.bbl *.blg *.fdb_latexmk *.fls *.log *.out *.toc *.synctex.gz $(PDF)
+ifdef LATEXMK
+	latexmk -c
+else
+	rm -f *.aux *.bbl *.blg *.fdb_latexmk *.fls *.log *.out *.toc *.lof *.lot
+endif
+
+distclean: clean
+	rm -f $(PDF)

@@ -1,19 +1,16 @@
-# Visualization Implementation White Paper: Real-Time GPU Field-Line Rendering (FastAPI + WebSocket + WebGPU/Three.js)
+# Visualization and Streaming Implementation White Paper (FastAPI + WebGPU/Three.js)
 
-**Scope.** This document specifies the implementation architecture and dataflow for browser-based 3D visualization of a GPU-accelerated Tsyganenko-class magnetospheric field simulation. The visualization stack is designed for interactive exploration by graduate-level space physics researchers: parameter sweeps over solar-wind driving and geomagnetic indices, rapid re-tracing of field lines, and faithful rendering of topology (open vs. closed) in **GSM** coordinates.
+**Scope.** This implementation white paper specifies the end-to-end visualization subsystem for the GPU-accelerated Tsyganenko magnetospheric field simulation: a **FastAPI** backend that traces field lines and streams geometry over a **WebSocket** to a browser frontend implemented with **Three.js** and **WebGPU** (with a WebGL2 fallback). The document is written for graduate-level space physics researchers and engineers who need to understand (i) how field-line traces become renderable geometry, (ii) how data are serialized and transported efficiently, and (iii) how interactive parameter changes trigger re-tracing while maintaining real-time performance.
 
-**Coordinate and unit policy.** Unless explicitly stated, all vectors are in **GSM** coordinates (Russell, 1971; Hapgood, 1992). Positions are in Earth radii ($R_E$), magnetic field is in nanotesla (nT), and angles are in radians internally (degrees may appear only in UI tables). This policy matches the physics modules documented in `docs/theory/` and is critical for consistent interpretation of the rendered geometry.
+**Repository context.** High-level system goals and the overall stack are defined in [`project_spec.md`](../../project_spec.md). The physics and numerics that generate the polyline traces are defined in the theory white papers [Field Line Tracing](../theory/field_line_tracing.md) and [Tsyganenko Models](../theory/tsyganenko_models.md), with internal-field context in [IGRF Theory](../theory/igrf.md). A corresponding verification report is expected at [Visualization Verification](../verification/visualization_verification.md) (forthcoming). Implementation details for the tracer and server endpoints are expected at [Tracer Implementation](./tracer.md) (forthcoming) and [Server Implementation](./server.md) (forthcoming).
 
-**Relationship to theory documents.**
-- Field-line ODE and RK45 tracing theory: see `docs/theory/field_line_tracing.md` (Dormand & Prince, 1980; Tsyganenko, 2002 usage context).
-- External field model context (T96/TS04 family): see `docs/theory/tsyganenko_models.md` (Tsyganenko, 1995; Tsyganenko & Sitnov, 2005).
-- Internal field (IGRF) context: see `docs/theory/igrf.md` (Alken et al., 2021).
-- Magnetopause shape used for context surfaces: Shue et al. (1998).
+**Coordinate and unit policy.** Unless explicitly stated, all positions are in **GSM** coordinates (Russell, 1971; Hapgood, 1992), distances are in Earth radii ($R_E$), magnetic field is in nanotesla (nT), and angles are in radians internally (degrees may appear only in UI tables). The visualization uses GSM as the primary 3D scene frame; any GEO↔GSM transforms occur upstream in the physics engine (Hapgood, 1992).
 
 **Assumptions (explicit).**
-1. The backend exposes a FastAPI WebSocket endpoint that streams field-line trace results as binary messages (project_spec.md §3; FastAPI is named in repository layout). This document specifies the protocol; the exact endpoint path is implementation-defined in `src/server/`.
-2. The frontend is implemented in TypeScript using Three.js, with WebGPU preferred and WebGL2 as fallback (project_spec.md §3).
-3. Field-line traces are computed in GSM and returned as polyline samples $\mathbf{r}_k=(x_k,y_k,z_k)$ in $R_E$ with optional per-vertex metadata (e.g., $|\mathbf{B}|$ in nT). The tracer theory is defined in `docs/theory/field_line_tracing.md`.
+1. The backend produces field-line traces as ordered point sequences $\{\mathbf{r}_k\}_{k=0}^{N-1}$ in GSM with $\mathbf{r}_k$ in $R_E$ (Tsyganenko, 1995; Tsyganenko & Sitnov, 2005; Russell, 1971).
+2. The backend can also provide per-vertex magnetic field magnitude $B_k=\|\mathbf{B}(\mathbf{r}_k)\|$ in nT, where $\mathbf{B}$ is the total field used for tracing (Alken et al., 2021; Tsyganenko, 1995).
+3. The frontend renders polylines as either (i) GPU line segments (fast path) or (ii) tube meshes (quality path) using Three.js; the tube path is optional and may be disabled for very large line counts.
+4. This document specifies a **binary protocol** for WebSocket transfer. If the repository currently uses JSON, adopting the binary protocol requires coordinated changes in `src/server/` and `src/web/` (outside the scope of this doc-only task). The protocol is still specified here to serve as the implementation contract.
 
 ---
 
@@ -25,292 +22,288 @@
 |---|---:|---|
 | $\mathbf{r}=(x,y,z)$ | $R_E$ | Position in GSM Cartesian coordinates (Russell, 1971; Hapgood, 1992) |
 | $r$ | $R_E$ | Radial distance, $r=\|\mathbf{r}\|$ |
-| $\mathbf{B}(\mathbf{r})$ | nT | Magnetic field vector at $\mathbf{r}$ (IGRF + Tsyganenko external) (Alken et al., 2021; Tsyganenko, 1995; Tsyganenko & Sitnov, 2005) |
+| $\mathbf{B}(\mathbf{r})$ | nT | Total magnetic field at $\mathbf{r}$ (Alken et al., 2021; Tsyganenko, 1995) |
 | $B$ | nT | Field magnitude, $B=\|\mathbf{B}\|$ |
-| $s$ | $R_E$ | Field-line parameter (arc-length-like) used in tracing (Tsyganenko, 2002 usage; Dormand & Prince, 1980 method) |
-| $\mathbf{r}(s)$ | $R_E$ | Field line curve parameterized by $s$ |
+| $\{\mathbf{r}_k\}$ | $R_E$ | Polyline vertices of a traced field line, ordered by arc-length-like parameter (Dormand & Prince, 1980; Tsyganenko, 2002) |
 | $N_\ell$ | – | Number of vertices in field line $\ell$ |
-| $\ell$ | – | Field line index, $\ell=0,\dots,L-1$ |
-| $L$ | – | Number of field lines in a frame/update |
-| $P_{\mathrm{dyn}}$ | nPa | Solar wind dynamic pressure input (Tsyganenko, 1995; Shue et al., 1998) |
-| $B_y^{\mathrm{IMF}}, B_z^{\mathrm{IMF}}$ | nT | IMF components in GSM (Tsyganenko, 1995; Tsyganenko & Sitnov, 2005) |
-| $\mathrm{Dst}$ | nT | Dst index (ring-current proxy) (Tsyganenko, 1995; Tsyganenko & Sitnov, 2005) |
-| $\psi$ | rad | Dipole tilt angle (Russell, 1971; Hapgood, 1992) |
-| $\theta$ | rad | Solar zenith angle used in magnetopause models (Shue et al., 1998) |
-| $R_{\mathrm{mp}}(\theta)$ | $R_E$ | Magnetopause radius vs. $\theta$ (Shue et al., 1998) |
-| $\mathrm{FPS}$ | Hz | Render frame rate (frontend) |
-| $\Delta t_{\mathrm{trace}}$ | s | Backend trace compute time per update |
-| $\Delta t_{\mathrm{net}}$ | s | Network transfer time per update (localhost typical) |
-| $\Delta t_{\mathrm{upload}}$ | s | GPU buffer upload time per update (frontend) |
+| $L$ | – | Number of field lines in a batch |
+| $\Delta \mathbf{r}_k$ | $R_E$ | Segment vector $\Delta \mathbf{r}_k=\mathbf{r}_{k+1}-\mathbf{r}_k$ |
+| $s$ | $R_E$ | Field-line parameter used by the tracer (see [Field Line Tracing](../theory/field_line_tracing.md)) |
+| $P_{\mathrm{dyn}}$ | nPa | Solar wind dynamic pressure (Tsyganenko, 1995) |
+| $B_y^{\mathrm{IMF}}, B_z^{\mathrm{IMF}}$ | nT | IMF components in GSM (Tsyganenko, 1995) |
+| $\mathrm{Dst}$ | nT | Dst index (ring current proxy) (Tsyganenko, 1995) |
+| $\psi$ | rad | Dipole tilt angle used by external models and transforms (Russell, 1971; Hapgood, 1992) |
+| $\mathcal{V}$ | – | Vertex buffer payload (packed float32 arrays) |
+| $\mathcal{I}$ | – | Index buffer payload (packed uint32 arrays) |
+| $f_{\mathrm{target}}$ | Hz | Target render frame rate (frontend) |
+| $T_{\mathrm{trace}}$ | s | Backend tracing time per update |
+| $T_{\mathrm{tx}}$ | s | WebSocket transfer time per update |
+| $T_{\mathrm{gpu}}$ | s | Frontend GPU upload + draw time per update |
 
-### 1.2 Coordinate-frame note (GSM primary)
+### 1.2 Governing field-line equation (for context)
 
-The visualization uses GSM as the world coordinate frame because Tsyganenko external models are formulated in GSM and because the dipole tilt and solar-wind-aligned geometry are naturally expressed in GSM (Russell, 1971; Hapgood, 1992; Tsyganenko, 1995). Any transforms (e.g., GEO→GSM for IGRF evaluation) occur in the backend compute pipeline; the frontend treats incoming vertices as already in GSM.
+The tracer computes field lines as integral curves of the unit field direction:
+$$
+\frac{d\mathbf{r}}{ds}=\hat{\mathbf{B}}(\mathbf{r})=\frac{\mathbf{B}(\mathbf{r})}{\|\mathbf{B}(\mathbf{r})\|}.
+\tag{1}
+$$
+**Source:** Tsyganenko (2002), field-line tracing usage; Dormand & Prince (1980), ODE integration framework.  
+Equation (1) is implemented in the tracer subsystem; this visualization document treats $\{\mathbf{r}_k\}$ as an input product of that computation (see [Field Line Tracing](../theory/field_line_tracing.md)).
 
 ---
 
 ## 2. Architecture: FastAPI backend + WebGPU/Three.js frontend via WebSocket
 
-### 2.1 Motivation for a streaming architecture
+### 2.1 Motivation: why WebSocket streaming rather than REST polling
 
-Interactive magnetospheric visualization is dominated by two costs:
+Interactive magnetospheric visualization requires frequent updates of geometry as parameters change (e.g., $P_{\mathrm{dyn}}$, IMF, Dst). A REST polling model forces the client to request updates at a fixed cadence and encourages verbose JSON payloads. A WebSocket stream supports:
+- low-latency push of new trace batches,
+- binary payloads (compact, zero-copy into typed arrays),
+- backpressure and flow control (drop/skip intermediate frames if the client is behind),
+- a single long-lived connection that can carry both control messages and geometry.
 
-1. **Tracing cost**: evaluating $\mathbf{B}(\mathbf{r})$ and integrating the field-line ODE
-   $$\frac{d\mathbf{r}}{ds}=\frac{\mathbf{B}(\mathbf{r})}{\|\mathbf{B}(\mathbf{r})\|} \tag{1}$$
-   (Tsyganenko, 2002 usage; Dormand & Prince, 1980 method; see `docs/theory/field_line_tracing.md`).
-2. **Geometry transport and rendering cost**: moving polyline samples to the browser and drawing them at interactive rates.
-
-A WebSocket-based streaming design minimizes latency and avoids HTTP request overhead for frequent updates. It also supports progressive refinement (send coarse traces first, then refined) and continuous parameter changes (sliders) without reloading the page.
+This architecture aligns with the project’s real-time goals in [`project_spec.md`](../../project_spec.md) and the need to trace many independent field lines in parallel (Tsyganenko, 1995; Tsyganenko & Sitnov, 2005).
 
 ### 2.2 Component diagram and responsibilities
 
-The visualization system is split into two processes:
+**Backend (Python / FastAPI).**
+- Maintains the current parameter state $\mathbf{p}=(P_{\mathrm{dyn}},B_y^{\mathrm{IMF}},B_z^{\mathrm{IMF}},\mathrm{Dst},\psi,\ldots)$ (Tsyganenko, 1995; Hapgood, 1992).
+- Generates seed points (configurable sets: ionospheric footpoints, equatorial plane, custom).
+- Traces field lines using the tracer engine (see [Field Line Tracing](../theory/field_line_tracing.md)).
+- Packs trace results into a binary message format (Section 4).
+- Streams messages over `/ws/stream` (WebSocket endpoint).
 
-**Backend (Python, FastAPI):**
-- Maintains the current simulation parameter state $(P_{\mathrm{dyn}}, B_y^{\mathrm{IMF}}, B_z^{\mathrm{IMF}}, \mathrm{Dst}, \psi, \ldots)$ (Tsyganenko, 1995; Tsyganenko & Sitnov, 2005).
-- Generates seed points (configurable) and traces field lines using the tracer described in `docs/theory/field_line_tracing.md`.
-- Serializes trace results into a compact binary message and streams it over WebSocket.
-
-**Frontend (TypeScript, Three.js):**
+**Frontend (TypeScript / Three.js).**
 - Establishes a WebSocket connection to the backend.
-- Parses binary messages into typed arrays.
-- Updates GPU vertex buffers (WebGPU preferred; WebGL2 fallback).
-- Renders field lines as tubes or thick lines, plus context geometry (Earth sphere, axes, optional magnetopause surface).
-- Provides UI controls (sliders) that send parameter updates back to the backend.
+- Parses binary messages into typed arrays (`Float32Array`, `Uint32Array`).
+- Updates GPU buffers (WebGPU preferred; WebGL2 fallback).
+- Renders field lines as line segments or tubes.
+- Provides UI controls (sliders, dropdowns) that send parameter updates to the backend.
 
-### 2.3 WebSocket message flow
+### 2.3 Dataflow and timing model
 
-We define two message directions:
+Let an “update” be one complete batch of $L$ field lines. The end-to-end latency is approximately:
+$$
+T_{\mathrm{update}} \approx T_{\mathrm{trace}} + T_{\mathrm{pack}} + T_{\mathrm{tx}} + T_{\mathrm{parse}} + T_{\mathrm{gpu}}.
+\tag{2}
+$$
+**Source:** General pipeline decomposition; the need for interactive tracing is motivated by Tsyganenko (1995) parameter dependence and the real-time visualization goal in `project_spec.md`.  
+Equation (2) is an engineering performance model rather than a physics equation; it is included to define measurable components.
 
-1. **Client → Server (control messages)**: small JSON or binary control packets that set parameters and request re-tracing.
-2. **Server → Client (trace frames)**: binary packets containing geometry and per-vertex attributes.
+A practical interactive target is to keep $T_{\mathrm{update}} \lesssim 0.2\ \mathrm{s}$ for “parameter scrubbing” (5 Hz geometry refresh) while maintaining $f_{\mathrm{target}}\approx 60\ \mathrm{Hz}$ for camera motion and scene interaction (render loop decoupled from trace updates).
 
-The control path is intentionally small and human-readable (JSON) to simplify debugging. The data path is binary to reduce overhead and garbage creation in the browser.
+### 2.4 Control-plane vs data-plane messages
 
-**Implementation note.** FastAPI supports WebSocket endpoints and binary frames; Three.js can consume typed arrays efficiently. This matches the repository’s stated architecture (project_spec.md §3).
+We separate messages into:
+- **Control-plane**: small JSON or compact binary messages for parameter updates, UI state, and acknowledgments.
+- **Data-plane**: large binary messages containing geometry and per-vertex attributes.
+
+This separation allows the frontend to send frequent small updates (slider drags) without blocking on large geometry transfers.
 
 ---
 
 ## 3. Geometry pipeline: field line traces → line segments → GPU vertex buffers
 
-### 3.1 From continuous field lines to sampled polylines
+### 3.1 Polyline representation of a field line
 
-A field line is a continuous curve $\mathbf{r}(s)$ defined by Eq. (1). The tracer produces a discrete sequence of vertices
+A traced field line $\ell$ is represented as an ordered vertex list:
 $$
-\mathbf{r}_{\ell,k} = (x_{\ell,k}, y_{\ell,k}, z_{\ell,k}), \qquad k=0,\dots,N_\ell-1,
-\tag{2}
-$$
-where $\ell$ indexes the field line and $N_\ell$ is the number of samples along that line.  
-**Source:** Discretization of ODE solutions is standard in RK methods (Dormand & Prince, 1980); field-line usage in Tsyganenko-class modeling (Tsyganenko, 2002).
-
-The polyline is rendered as connected segments between consecutive vertices:
-$$
-\text{segment}_{\ell,k} = \left[\mathbf{r}_{\ell,k}, \mathbf{r}_{\ell,k+1}\right], \qquad k=0,\dots,N_\ell-2.
+\mathcal{P}_\ell = \left\{\mathbf{r}_{\ell,0},\mathbf{r}_{\ell,1},\ldots,\mathbf{r}_{\ell,N_\ell-1}\right\},
 \tag{3}
 $$
-**Source:** Standard polyline representation in computer graphics; the sampling originates from the RK integration output (Dormand & Prince, 1980).
+where $\mathbf{r}_{\ell,k}\in\mathbb{R}^3$ is in GSM and $R_E$.  
+**Source:** Field-line tracing output implied by Eq. (1) and standard practice in Tsyganenko-class visualization (Tsyganenko, 2002); numerical integration framework (Dormand & Prince, 1980).
 
-### 3.2 Per-vertex attributes for scientific visualization
-
-To support physically meaningful coloring and classification, the backend may attach per-vertex attributes:
-
-- Field magnitude:
-  $$B_{\ell,k}=\|\mathbf{B}(\mathbf{r}_{\ell,k})\| \tag{4}$$
-  **Source:** Definition of magnitude; $\mathbf{B}$ from IGRF + Tsyganenko external (Alken et al., 2021; Tsyganenko, 1995; Tsyganenko & Sitnov, 2005).
-
-- Connectivity classification (per line): open vs. closed, based on termination conditions (see `docs/theory/field_line_tracing.md` for termination logic). We encode a line flag $c_\ell\in\{0,1\}$ where $c_\ell=1$ denotes closed.  
-  **Source:** Field-line connectivity is a standard diagnostic in magnetospheric modeling (Tsyganenko, 2002 usage context).
-
-- Optional: hemisphere footpoint latitude/longitude in GSM or mapped to GEO/SM (requires coordinate transforms; Hapgood, 1992). This document focuses on rendering, not mapping.
-
-### 3.3 GPU buffer layout: packed vertex streams
-
-For efficient upload and rendering, we pack all lines into a single contiguous vertex buffer with an index/offset table.
-
-Define the concatenated vertex array:
+Optionally, we attach per-vertex scalar attributes:
 $$
-\mathbf{R} = \left[\mathbf{r}_{0,0},\dots,\mathbf{r}_{0,N_0-1},\mathbf{r}_{1,0},\dots,\mathbf{r}_{L-1,N_{L-1}-1}\right],
+\mathcal{A}_\ell = \left\{B_{\ell,0},B_{\ell,1},\ldots,B_{\ell,N_\ell-1}\right\},
+\tag{4}
+$$
+where $B_{\ell,k}=\|\mathbf{B}(\mathbf{r}_{\ell,k})\|$ in nT.  
+**Source:** $\mathbf{B}$ definition from IGRF and Tsyganenko models (Alken et al., 2021; Tsyganenko, 1995).
+
+### 3.2 Segment expansion for GPU line rendering
+
+Most GPU line renderers consume either:
+1. a vertex buffer with adjacency (line strip), or
+2. an explicit list of segments (pairs of vertices).
+
+For portability across WebGPU and WebGL2, we define a segment list:
+$$
+\mathcal{S}_\ell = \left\{(\mathbf{r}_{\ell,0},\mathbf{r}_{\ell,1}),(\mathbf{r}_{\ell,1},\mathbf{r}_{\ell,2}),\ldots,(\mathbf{r}_{\ell,N_\ell-2},\mathbf{r}_{\ell,N_\ell-1})\right\}.
 \tag{5}
 $$
-with total vertex count
+**Source:** Standard polyline-to-segment conversion; geometry is derived from Eq. (3).
+
+If we pack all lines into one global vertex array $\mathbf{V}$, we also pack an index array $\mathbf{I}$ such that each segment is two indices into $\mathbf{V}$. Let $M=\sum_{\ell=0}^{L-1} N_\ell$ be the total number of vertices. Then:
+- $\mathbf{V}\in\mathbb{R}^{M\times 3}$ stores positions,
+- $\mathbf{C}\in\mathbb{R}^{M\times 1}$ stores scalar attributes (e.g., $B$),
+- $\mathbf{I}\in\mathbb{N}^{2\sum_\ell (N_\ell-1)}$ stores segment indices.
+
+This “indexed segments” representation is efficient for GPU upload and avoids duplicating vertices.
+
+### 3.3 Tube geometry option (quality path)
+
+For publication-quality visuals, thin GPU lines can be insufficient (aliasing, inconsistent thickness). A tube representation extrudes a circular cross-section along the polyline. Conceptually, for each polyline vertex we define a local orthonormal frame $(\hat{\mathbf{t}},\hat{\mathbf{n}},\hat{\mathbf{b}})$ where:
+- $\hat{\mathbf{t}}$ is the tangent direction,
+- $\hat{\mathbf{n}}$ and $\hat{\mathbf{b}}$ span the normal plane.
+
+A discrete tangent estimate at vertex $k$ can be:
 $$
-N_{\mathrm{tot}}=\sum_{\ell=0}^{L-1} N_\ell.
+\hat{\mathbf{t}}_k = \frac{\mathbf{r}_{k+1}-\mathbf{r}_{k-1}}{\|\mathbf{r}_{k+1}-\mathbf{r}_{k-1}\|},
+\quad 1\le k\le N_\ell-2,
 \tag{6}
 $$
-**Source:** Standard batching strategy in real-time rendering; the polyline vertices originate from the tracer discretization (Dormand & Prince, 1980).
+with one-sided differences at endpoints.  
+**Source:** Standard polyline differential geometry; the polyline itself is produced by integrating Eq. (1) (Tsyganenko, 2002; Dormand & Prince, 1980).
 
-We also define a line-offset table:
+A tube vertex at angular sample $\theta_j$ (not to be confused with spherical colatitude) and radius $a_{\mathrm{tube}}$ is:
 $$
-o_0=0,\qquad o_{\ell+1}=o_\ell+N_\ell,
+\mathbf{q}_{k,j} = \mathbf{r}_k + a_{\mathrm{tube}}\left(\cos\theta_j\,\hat{\mathbf{n}}_k + \sin\theta_j\,\hat{\mathbf{b}}_k\right).
 \tag{7}
 $$
-so that vertices for line $\ell$ occupy indices $[o_\ell, o_\ell+N_\ell-1]$.  
-**Source:** Standard prefix-sum indexing for variable-length primitives.
+**Source:** Standard tube extrusion; used here as a rendering technique.
 
-**Implementation note (Three.js).** Three.js `BufferGeometry` expects attribute arrays (e.g., `position`, `color`) and optionally an index buffer. For polylines, we can either:
-- Expand into a segment list (duplicating vertices) and render with `LineSegments`, or
-- Use a specialized thick-line implementation (e.g., `Line2` in Three.js examples) that supports per-vertex attributes, or
-- Build tube meshes (Section 5) which require per-segment frames.
+**Implementation note.** Three.js provides `TubeGeometry` and `CatmullRomCurve3`, but these can be CPU-expensive for thousands of lines. For interactive performance, the default path should be segment lines; tubes can be enabled for smaller $L$ or for static snapshots.
 
-This document specifies a backend-neutral packed representation; the frontend chooses the rendering primitive.
+### 3.4 Coordinate scaling and scene units
+
+We render in “scene units” equal to $R_E$ to preserve interpretability: Earth is a sphere of radius $1$ in scene units. This makes it straightforward to overlay magnetopause surfaces parameterized in $R_E$ (Shue et al., 1998) and to interpret distances in the UI.
 
 ---
 
 ## 4. Binary protocol: serialization of trace data for WebSocket transfer
 
-### 4.1 Design goals and constraints
+### 4.1 Design goals
 
-The binary protocol must satisfy:
+The binary protocol must:
+- minimize overhead (avoid JSON for large arrays),
+- be endian-stable (explicit little-endian),
+- support variable-length lines ($N_\ell$ varies),
+- allow partial updates (e.g., only recolor without re-uploading positions),
+- be forward-compatible (versioned header).
 
-1. **Low overhead**: avoid JSON for large arrays.
-2. **Self-describing**: include enough metadata to parse without out-of-band schema.
-3. **Versioned**: allow evolution without breaking clients.
-4. **Endianness defined**: browsers use little-endian typed arrays; we standardize on little-endian.
-5. **Alignment-friendly**: use 4-byte alignment for `float32` and `uint32`.
+### 4.2 Message framing
 
-**Assumption (explicit).** The frontend uses `Float32Array` for GPU upload. The backend may compute in `float64` (project policy) but downcasts to `float32` for transport. This is a visualization choice; scientific computations remain `float64` in the backend (Alken et al., 2021 for IGRF accuracy expectations; Tsyganenko models are empirical but still benefit from double precision in compute).
+Each WebSocket **binary** message contains exactly one “trace batch” (one update). The message is a concatenation of:
+1. fixed-size header,
+2. per-line metadata table,
+3. packed vertex attribute arrays,
+4. packed index array (optional, depending on draw mode).
 
-### 4.2 Message types
+We define the header as a struct of 32-bit fields (little-endian):
 
-We define a minimal set of message types:
-
-- `TRACE_FRAME` (server → client): geometry + attributes for a full update.
-- `PARAM_SET` (client → server): set parameters and request a new trace.
-- `PING/PONG` (optional): latency measurement.
-
-This document fully specifies `TRACE_FRAME` because it dominates performance.
-
-### 4.3 TRACE_FRAME binary layout (version 1)
-
-All integer fields are unsigned little-endian.
-
-**Header (fixed size):**
-
-| Offset (bytes) | Type | Name | Definition |
+| Offset (bytes) | Type | Name | Meaning |
 |---:|---|---|---|
-| 0 | `uint32` | `magic` | ASCII `"TSYG"` packed as 0x47595354 (little-endian) |
-| 4 | `uint16` | `version` | Protocol version = 1 |
-| 6 | `uint16` | `msg_type` | `TRACE_FRAME` = 1 |
-| 8 | `uint32` | `frame_id` | Monotonic frame counter |
-| 12 | `uint32` | `flags` | Bitfield (see below) |
-| 16 | `uint32` | `L` | Number of field lines |
-| 20 | `uint32` | `N_tot` | Total number of vertices across all lines |
-| 24 | `uint32` | `offsets_bytes` | Byte length of offsets block |
-| 28 | `uint32` | `positions_bytes` | Byte length of positions block |
-| 32 | `uint32` | `bmag_bytes` | Byte length of $B$ magnitude block (0 if absent) |
-| 36 | `uint32` | `line_flags_bytes` | Byte length of per-line flags block (0 if absent) |
-| 40 | `float32` | `time_utc_s` | Optional: seconds since Unix epoch (float32 for compactness) |
-| 44 | `float32` | `Pdyn` | $P_{\mathrm{dyn}}$ in nPa (Tsyganenko, 1995 input) |
-| 48 | `float32` | `ByIMF` | $B_y^{\mathrm{IMF}}$ in nT (Tsyganenko, 1995 input) |
-| 52 | `float32` | `BzIMF` | $B_z^{\mathrm{IMF}}$ in nT (Tsyganenko, 1995 input) |
-| 56 | `float32` | `Dst` | Dst in nT (Tsyganenko, 1995 input) |
-| 60 | `float32` | `psi` | Dipole tilt $\psi$ in rad (Russell, 1971; Hapgood, 1992) |
-| 64 | — | `payload` | Blocks concatenated in the order below |
+| 0 | `u32` | `magic` | ASCII `"TSYG"` packed as 0x47595354 (little-endian) |
+| 4 | `u16` | `version` | Protocol version (start at 1) |
+| 6 | `u16` | `flags` | Bitfield: attributes present, index mode, etc. |
+| 8 | `u32` | `L` | Number of field lines in batch |
+| 12 | `u32` | `M` | Total number of vertices across all lines |
+| 16 | `u32` | `E` | Total number of segments (edges) across all lines |
+| 20 | `f32` | `time_unix_s` | Unix time (seconds) of parameter state |
+| 24 | `f32` | `Pdyn` | $P_{\mathrm{dyn}}$ in nPa (Tsyganenko, 1995) |
+| 28 | `f32` | `ByIMF` | $B_y^{\mathrm{IMF}}$ in nT (Tsyganenko, 1995) |
+| 32 | `f32` | `BzIMF` | $B_z^{\mathrm{IMF}}$ in nT (Tsyganenko, 1995) |
+| 36 | `f32` | `Dst` | Dst in nT (Tsyganenko, 1995) |
+| 40 | `f32` | `psi` | Dipole tilt $\psi$ in rad (Hapgood, 1992; Russell, 1971) |
+| 44 | `u32` | `reserved` | Reserved for alignment/future |
 
-Header size is 64 bytes.  
-**Source:** Protocol design is an implementation artifact; physical parameter meanings are from Tsyganenko (1995) and coordinate conventions from Russell (1971) and Hapgood (1992).
+Total header size: 48 bytes.
 
-**Flags bitfield (`flags`):**
-- bit 0: `HAS_BMAG` (1 if $B_{\ell,k}$ block present)
-- bit 1: `HAS_LINE_FLAGS` (1 if per-line connectivity flags present)
-- bit 2: `POSITIONS_FLOAT32` (1 if positions are float32; required in v1)
-- bit 3: `COORD_GSM` (1 if coordinates are GSM; required in this project)
+**Why include parameters in the header?** It allows the frontend to label the scene with the exact state used to generate the geometry and to detect out-of-order updates (e.g., if the user scrubs quickly and the backend finishes older traces later).
 
-### 4.4 Payload blocks
+### 4.3 Per-line metadata table
 
-Payload is a concatenation of blocks, each 4-byte aligned:
+Immediately after the header, we store an array of $L$ records:
 
-1. **Offsets block**: `uint32` array of length `L+1` containing $o_\ell$ from Eq. (7). Total bytes = `4*(L+1)`.  
-   **Source:** Prefix-sum indexing (Eq. (7)).
+| Field | Type | Meaning |
+|---|---|---|
+| `vertex_offset` | `u32` | Starting index into the global vertex arrays |
+| `vertex_count` | `u32` | $N_\ell$ |
+| `class` | `u16` | Topology class: 0 unknown, 1 closed, 2 open-north, 3 open-south |
+| `reserved` | `u16` | Alignment/future |
 
-2. **Positions block**: `float32` array of length `3*N_tot` containing $(x,y,z)$ for each vertex in the concatenated order of Eq. (5). Total bytes = `12*N_tot`.  
-   **Source:** Vertex packing (Eq. (5)).
+Record size: 12 bytes. Table size: $12L$ bytes.
 
-3. **B-magnitude block (optional)**: `float32` array of length `N_tot` containing $B_{\ell,k}$ from Eq. (4). Total bytes = `4*N_tot`.  
-   **Source:** Field magnitude definition (Eq. (4)); field model sources (Alken et al., 2021; Tsyganenko, 1995; Tsyganenko & Sitnov, 2005).
+**Topology classification.** A line is “closed” if both ends terminate at the inner boundary (nominally $r=1\,R_E$) and “open” if one end escapes beyond an outer boundary or intersects a magnetopause boundary (depending on tracer termination logic). This classification is a tracer concern; the visualization uses it for styling (Section 7). The physical meaning of open/closed connectivity is standard in magnetospheric topology discussions (Tsyganenko, 2002), and the boundary surfaces are often parameterized using Shue et al. (1998).
 
-4. **Line flags block (optional)**: `uint8` array of length `L` containing per-line classification (e.g., 0=open, 1=closed). Total bytes = `L` (then padded to 4-byte alignment).  
-   **Source:** Connectivity classification is a tracer diagnostic (Tsyganenko, 2002 usage context).
+### 4.4 Vertex attribute arrays
 
-### 4.5 Parsing algorithm (frontend)
+After the metadata table, we store packed arrays in a fixed order determined by `flags`.
+
+**Required: positions.**
+- `positions_xyz`: `f32[3*M]` storing $(x,y,z)$ in $R_E$ in GSM.
+
+**Optional: scalar attributes.**
+- `Bmag`: `f32[M]` storing $B$ in nT.
+- `s`: `f32[M]` storing cumulative arc-length-like parameter (if the tracer provides it).
+- `line_id`: `u32[M]` storing the line index $\ell$ per vertex (useful for picking).
+
+We use `float32` for transport and rendering even if the backend computes in `float64`. This is an engineering trade: the visualization is qualitative/interactive, and `float32` is sufficient for positions in the range $\sim 0$–$50\,R_E$ with sub-km resolution not required. The scientific computation remains `float64` upstream (as required by repository policy in `AGENT.md`).
+
+### 4.5 Index array (segments)
+
+If the frontend draws indexed segments, we include:
+- `indices_ij`: `u32[2*E]` where each pair $(i,j)$ defines a segment between vertices `i` and `j`.
+
+For a polyline line strip, indices can be generated on the client from `vertex_offset` and `vertex_count`. However, sending indices allows:
+- skipping degenerate segments (e.g., if the tracer inserts separators),
+- supporting discontinuities within a single “line” record,
+- future support for multi-primitive batches.
+
+**Recommended default.** Do **not** send indices for the simplest case; generate them client-side to reduce bandwidth. Send indices only when needed (flag-controlled).
+
+### 4.6 Parsing algorithm (frontend)
 
 Given an `ArrayBuffer` from the WebSocket:
+1. Read header via `DataView` (little-endian).
+2. Validate `magic` and `version`.
+3. Read metadata table into a `Uint32Array`/`Uint16Array` view.
+4. Create typed array views for positions and attributes without copying.
+5. If indices are present, create a `Uint32Array` view for them.
+6. Update GPU buffers.
 
-1. Read the first 64 bytes via `DataView`.
-2. Validate `magic`, `version`, `msg_type`.
-3. Read `L`, `N_tot`, and block sizes.
-4. Compute block offsets:
-   $$p_0=64,\quad p_1=p_0+\texttt{offsets\_bytes},\quad p_2=p_1+\texttt{positions\_bytes},\dots \tag{8}$$
-   **Source:** Standard byte-offset parsing; block sizes defined above.
-
-5. Create typed array views without copying:
-   - `offsets = new Uint32Array(buf, p0, L+1)`
-   - `positions = new Float32Array(buf, p1, 3*N_tot)`
-   - `bmag = new Float32Array(buf, p2, N_tot)` if present
-   - `lineFlags = new Uint8Array(buf, p3, L)` if present
-
-**Implementation note.** Zero-copy views are essential to avoid GC pressure at high update rates.
+This “view-based parsing” is the primary reason for a binary protocol: it avoids per-vertex object allocation and reduces GC pressure.
 
 ---
 
-## 5. Rendering: Three.js scene setup, camera, lighting, tube geometry for field lines
+## 5. Rendering: Three.js scene setup, camera, lighting, tube geometry
 
 ### 5.1 Scene graph overview
 
-The Three.js scene contains:
-
-1. **Earth**: a sphere of radius $1\,R_E$ centered at the origin.
-2. **Axes**: optional GSM axes for orientation.
-3. **Field lines**: dynamic geometry updated per trace frame.
-4. **Context surfaces** (optional): magnetopause surface from Shue et al. (1998) and/or bow shock (if implemented elsewhere).
-
-The Earth sphere is not merely decorative: it provides a visual reference for termination at $r=1\,R_E$ (the inner boundary used in tracing; see `docs/theory/field_line_tracing.md`).
+A minimal scene contains:
+- `EarthMesh`: sphere of radius $1\,R_E$ with a day/night texture (optional).
+- `AxesHelper`: GSM axes for orientation (optional in production).
+- `FieldLinesGroup`: a group containing line objects (segments or tubes).
+- `MagnetopauseMesh`: optional surface mesh (e.g., Shue et al., 1998) for context.
+- `Lights`: ambient + directional.
 
 ### 5.2 Camera model and controls
 
 We use a perspective camera with orbit controls:
+- camera position in GSM scene units ($R_E$),
+- target at Earth center,
+- near plane $\sim 0.1$ and far plane $\sim 200$ (scene units).
 
-- Camera position $\mathbf{c}$ in GSM coordinates.
-- Look-at target at the origin.
-- Near/far planes chosen to include the tail region (e.g., $r_{\max}\sim 30\,R_E$ in tracing; project_spec.md suggests similar bounds).
+Orbit controls allow researchers to inspect topology (dayside compression, tail stretching) that depends on $P_{\mathrm{dyn}}$ and IMF (Tsyganenko, 1995; Shue et al., 1998).
 
-**Implementation note.** Orbit controls should preserve a right-handed coordinate system consistent with GSM (Russell, 1971; Hapgood, 1992). The UI should label axes explicitly to avoid confusion between GSM and GSE.
+### 5.3 Lighting and material choices
 
-### 5.3 Lighting
+For line segments:
+- Use an unlit line material (color encodes physics; lighting is not meaningful for lines).
+For tubes:
+- Use a standard material with modest roughness/metalness so lighting reveals 3D shape without overpowering color mapping.
 
-Lighting is chosen for depth cues without distorting scientific color mapping:
+Earth and magnetopause surfaces can use lit materials to provide depth cues.
 
-- Ambient light for baseline visibility.
-- Directional light aligned approximately with +$x$ (Sun direction in GSM) to mimic dayside illumination (Russell, 1971 definition of GSM +$x$).
-- Optional: a subtle rim light to separate tubes from background.
+### 5.4 Tube geometry implementation notes (Three.js)
 
-**Limitation.** Lighting affects perceived color; therefore, when using color to encode $B$ magnitude, we prefer unlit materials (`MeshBasicMaterial`) or carefully controlled lighting with physically-based materials disabled. This is a visualization tradeoff, not a physics statement.
+If tube rendering is enabled:
+- Convert each polyline to a `Curve3` (e.g., `CatmullRomCurve3`).
+- Create `TubeGeometry(curve, tubularSegments, radius, radialSegments, closed=false)`.
 
-### 5.4 Field line rendering options
-
-We support two primary rendering modes:
-
-#### 5.4.1 Polyline rendering (fast, thin)
-
-Render as `LineSegments` or thick-line helper. This is the fastest and simplest, but line width support varies across platforms in WebGL. WebGPU improves this but still depends on implementation.
-
-#### 5.4.2 Tube rendering (scientific clarity, higher cost)
-
-Render each field line as a tube mesh. Conceptually, a tube is a surface swept around the polyline centerline. For a centerline $\mathbf{r}(s)$, a tube of radius $a$ is parameterized by
-$$
-\mathbf{x}(s,\varphi)=\mathbf{r}(s)+a\left[\mathbf{n}(s)\cos\varphi+\mathbf{b}(s)\sin\varphi\right],\qquad \varphi\in[0,2\pi),
-\tag{9}
-$$
-where $\mathbf{n}(s)$ and $\mathbf{b}(s)$ are normal and binormal vectors from a moving frame along the curve.  
-**Source:** Tube geometry is standard differential geometry; in practice Three.js implements this via `TubeGeometry` using a Frenet frame construction (implementation detail). The centerline itself originates from field-line tracing (Dormand & Prince, 1980; Tsyganenko, 2002 usage).
-
-**Important limitation.** Frenet frames can twist unpredictably when curvature is small. For magnetospheric field lines that can be nearly straight in the tail, this can cause visual twisting artifacts. A parallel-transport frame is more stable, but Three.js defaults may vary by version. This is a rendering limitation, not a physics limitation.
-
-### 5.5 Mapping $R_E$ to scene units
-
-We set 1 scene unit = $1\,R_E$. This preserves interpretability: a sphere of radius 1 is Earth, and distances in the UI correspond directly to $R_E$.
-
-**Implementation note.** If the frontend uses scaling (e.g., to fit in clip space), it must be uniform and documented; non-uniform scaling would distort topology.
+**Performance caveat.** `TubeGeometry` is CPU-generated and scales poorly with $L$ and $N_\ell$. For interactive scrubbing, prefer line segments; for static snapshots, tubes are acceptable.
 
 ---
 
@@ -318,222 +311,233 @@ We set 1 scene unit = $1\,R_E$. This preserves interpretability: a sphere of rad
 
 ### 6.1 Parameter set and physical meaning
 
-The interactive controls expose a subset of the model drivers:
+The UI exposes at minimum:
+- $P_{\mathrm{dyn}}$ (nPa): compresses/expands the magnetosphere (Tsyganenko, 1995; Shue et al., 1998).
+- $B_y^{\mathrm{IMF}}$, $B_z^{\mathrm{IMF}}$ (nT): controls asymmetries and coupling (Tsyganenko, 1995).
+- Dst (nT): ring current intensity proxy (Tsyganenko, 1995).
+Optionally:
+- time (UTC): affects $\psi$ and coordinate transforms (Hapgood, 1992; Russell, 1971) and IGRF epoch interpolation (Alken et al., 2021).
 
-- $P_{\mathrm{dyn}}$ (nPa): controls magnetopause compression and current strengths (Tsyganenko, 1995; Shue et al., 1998).
-- $B_y^{\mathrm{IMF}}$ (nT) and $B_z^{\mathrm{IMF}}$ (nT): control IMF-related terms and topology changes (Tsyganenko, 1995; Tsyganenko & Sitnov, 2005).
-- $\mathrm{Dst}$ (nT): controls ring-current intensity (Tsyganenko, 1995; Tsyganenko & Sitnov, 2005).
+### 6.2 Control message format (recommended)
 
-We also display (even if not directly controlled) the dipole tilt $\psi$ (rad) because it strongly affects cusp geometry and tail warping (Russell, 1971; Hapgood, 1992; Tsyganenko, 1995).
+For control-plane messages, JSON is acceptable because payloads are small and human-readable. Example:
+```json
+{
+  "type": "set_params",
+  "params": {
+    "Pdyn": 2.0,
+    "ByIMF": 3.0,
+    "BzIMF": -5.0,
+    "Dst": -50.0,
+    "time": "2026-03-09T00:00:00Z"
+  },
+  "trace": {
+    "seed_set": "default",
+    "max_steps": 4000,
+    "r_max": 30.0
+  }
+}
+```
 
-### 6.2 Control message semantics
+### 6.3 Debounce, coalescing, and out-of-order handling
 
-A `PARAM_SET` message contains:
-- parameter values,
-- a `trace_request_id` to correlate responses,
-- optional seed configuration (density, region).
+Slider drags can generate dozens of updates per second. The backend should:
+- **debounce**: wait a short interval (e.g., 50–100 ms) after the last change before tracing,
+- **coalesce**: if a trace is in progress and new params arrive, mark the in-progress result as stale,
+- **sequence**: include a monotonically increasing `seq` in both control and data messages so the frontend can discard out-of-order geometry.
 
-**Assumption (explicit).** Control messages are JSON for simplicity. This is acceptable because they are small and infrequent compared to geometry frames.
+This is essential because $T_{\mathrm{trace}}$ can exceed the UI event rate.
 
-### 6.3 Debouncing and rate limiting
+### 6.4 Real-time re-tracing strategy
 
-Continuous sliders can generate dozens of events per second. To avoid saturating the backend:
+We recommend two modes:
+1. **Preview mode** (interactive): fewer seeds, fewer steps, line segments only.
+2. **Quality mode** (analysis): more seeds, tighter tolerances, optional tubes.
 
-- Debounce slider events to a target control rate (e.g., 10–20 Hz).
-- Cancel in-flight trace jobs when a newer request arrives (latest-wins policy).
-- Optionally send a coarse trace quickly, then refine (multi-resolution).
-
-**Implementation note.** Latest-wins is appropriate for interactive exploration; for reproducible analysis, the UI should also support discrete “Run” actions that produce archived frames.
-
-### 6.4 Real-time re-tracing and topology changes
-
-Changing $B_z^{\mathrm{IMF}}$ can change open/closed topology in empirical models (Tsyganenko, 1995; Tsyganenko & Sitnov, 2005). The visualization must therefore:
-
-1. Recompute connectivity classification $c_\ell$ after each trace.
-2. Update color mapping to reflect open vs. closed (Section 7).
-3. Avoid temporal aliasing: if topology flips rapidly during slider motion, the UI should show the current parameter values embedded in the frame header (Section 4.3) to prevent misinterpretation.
+This mirrors the numerical reality that tracing accuracy and topology can depend on step control (Dormand & Prince, 1980) and on the field model parameterization (Tsyganenko, 1995; Tsyganenko & Sitnov, 2005). The preview mode is for exploration; quality mode is for figures and quantitative inspection.
 
 ---
 
 ## 7. Color mapping: field magnitude to color, open vs closed field lines
 
-### 7.1 Field magnitude as a scalar field on the polyline
+### 7.1 Field magnitude mapping
 
-Given per-vertex $B_{\ell,k}$ from Eq. (4), we define a normalized scalar for colormap lookup. Because $B$ spans orders of magnitude between near-Earth and tail regions, a logarithmic mapping is often more informative:
-
+Given per-vertex $B$ in nT, we map to a normalized scalar $u\in[0,1]$ for colormaps. Because $B$ spans orders of magnitude (strong near Earth, weak in tail), a logarithmic mapping is often more informative:
 $$
-u_{\ell,k}=\frac{\log(B_{\ell,k})-\log(B_{\min})}{\log(B_{\max})-\log(B_{\min})},
-\qquad u_{\ell,k}\in[0,1],
-\tag{10}
+u = \mathrm{clamp}\left(\frac{\log(B)-\log(B_{\min})}{\log(B_{\max})-\log(B_{\min})},\,0,\,1\right),
+\tag{8}
 $$
-where $B_{\min}$ and $B_{\max}$ are chosen per-frame or from a fixed physically motivated range.  
-**Source:** Log scaling is a standard visualization technique for wide dynamic range; $B$ definition from Eq. (4) (Alken et al., 2021; Tsyganenko, 1995).
+where $B_{\min}$ and $B_{\max}$ are chosen from the current batch (or fixed UI settings).  
+**Source:** $B$ definition from field models (Alken et al., 2021; Tsyganenko, 1995). The log scaling is a visualization convention motivated by dynamic range; it is not a physics law.
 
-**Important limitation.** Choosing $B_{\min},B_{\max}$ affects interpretability. Per-frame autoscaling improves contrast but breaks comparability across frames; fixed scaling preserves comparability but may saturate. The UI should expose the choice.
+**Implementation note.** Avoid guessing global constants for $B_{\min},B_{\max}$. Provide UI controls or compute robust percentiles (e.g., 5th/95th) from the batch to reduce sensitivity to outliers.
 
-### 7.2 Open vs. closed classification
+### 7.2 Open vs closed styling
 
-A field line is classified as **closed** if both integration directions terminate at the inner boundary $r=1\,R_E$ (Earth intersection), and **open** if one direction escapes beyond an outer boundary or intersects a model boundary (see termination logic in `docs/theory/field_line_tracing.md`). This is a computational diagnostic used widely in magnetospheric topology studies (Tsyganenko, 2002 usage context).
+Topology class from the metadata table is used to style lines:
+- **Closed**: solid, higher opacity.
+- **Open-north / open-south**: dashed or lower opacity; optionally different hues to indicate hemisphere.
+- **Unknown**: neutral gray.
 
-We encode classification as a per-line flag $c_\ell$ and apply it in rendering:
-
-- Closed lines: use colormap based on $u_{\ell,k}$.
-- Open lines: either
-  - use a distinct hue family (e.g., cyan→white) while still encoding $B$, or
-  - render with dashed style or reduced opacity.
-
-**Implementation note.** If tubes are used, per-vertex color requires a `BufferAttribute` for color and a material that supports vertex colors. For performance, we prefer a single draw call with vertex colors rather than per-line materials.
+This is a visualization of connectivity, which is a primary scientific output of field-line tracing (Tsyganenko, 2002). If magnetopause intersection is used as an “open” criterion, the magnetopause surface should be consistent with the model context (often Shue et al., 1998 paired with Tsyganenko models).
 
 ### 7.3 Colormap choice and perceptual constraints
 
-For scientific use, colormaps should be perceptually uniform and colorblind-friendly. This document does not mandate a specific colormap file, but the implementation should avoid rainbow maps that introduce false gradients.
+For research use:
+- prefer perceptually uniform colormaps (e.g., Viridis-like) for scalar $B$,
+- avoid rainbow maps that introduce false gradients.
 
-**Limitation.** Lighting can distort perceived color (Section 5.3). If color encodes $B$, prefer unlit materials or bake shading into geometry thickness rather than color.
+If the repository standardizes colormaps elsewhere, this document defers to that standard (no new constants are introduced here).
 
 ---
 
 ## 8. Performance: WebGPU vs WebGL2 fallback, target frame rate
 
-### 8.1 Performance budget and bottlenecks
+### 8.1 Performance targets
 
-End-to-end latency per update is approximately:
+We define two distinct performance targets:
+1. **Render loop**: maintain $f_{\mathrm{target}}\approx 60\ \mathrm{Hz}$ for camera motion and UI responsiveness.
+2. **Trace update loop**: maintain 2–10 Hz geometry updates depending on seed count and GPU availability.
+
+The render loop should be decoupled from trace updates: the scene continues to render the last received geometry while a new trace batch is being computed/transferred.
+
+### 8.2 WebGPU advantages and fallback strategy
+
+**WebGPU path.**
+- Efficient buffer updates (`GPUBuffer` mapped writes).
+- Better control over pipeline state and instancing.
+- Potential future compute shaders for client-side postprocessing (e.g., smoothing, recoloring).
+
+**WebGL2 fallback.**
+- Use `BufferGeometry` with `Float32BufferAttribute`.
+- Use `LineSegments` or `Line2` (from Three.js examples) for thicker lines.
+- Expect higher CPU overhead and potentially lower throughput for large dynamic updates.
+
+The frontend should detect WebGPU availability and select the best renderer at runtime.
+
+### 8.3 Bandwidth and buffer sizing
+
+Let $M$ be total vertices. Positions alone cost:
+- $3M$ float32 values $\Rightarrow 12M$ bytes.
+
+If we include $B$:
+- $M$ float32 values $\Rightarrow 4M$ bytes.
+
+Thus the payload size (positions + $B$) is approximately:
 $$
-\Delta t_{\mathrm{total}} \approx \Delta t_{\mathrm{trace}} + \Delta t_{\mathrm{serialize}} + \Delta t_{\mathrm{net}} + \Delta t_{\mathrm{upload}} + \Delta t_{\mathrm{render}}.
-\tag{11}
+S_{\mathrm{payload}} \approx 16M\ \text{bytes} + S_{\mathrm{meta}} + S_{\mathrm{indices}}.
+\tag{9}
 $$
-**Source:** Standard pipeline decomposition; tracing cost is governed by RK45 evaluation (Dormand & Prince, 1980) and field evaluation (Alken et al., 2021; Tsyganenko, 1995; Tsyganenko & Sitnov, 2005).
+**Source:** Byte accounting for float32 arrays; $B$ definition from field models (Alken et al., 2021; Tsyganenko, 1995).
 
-The visualization target is:
-- **Render loop**: $\mathrm{FPS}\ge 60$ for camera motion with static geometry.
-- **Trace update rate**: 2–10 Hz depending on number of lines and GPU availability (project_spec.md performance targets suggest similar magnitudes).
+For interactive use, controlling $M$ is critical. Strategies:
+- reduce $L$ (fewer lines),
+- reduce $N_\ell$ (fewer steps / resampling),
+- send only positions during scrubbing and request $B$ only on demand.
 
-These are separate: rendering can remain smooth while traces update asynchronously.
+### 8.4 Resampling and level-of-detail (LOD)
 
-### 8.2 WebGPU path (preferred)
+A tracer may output non-uniform step spacing due to adaptive RK45 (Dormand & Prince, 1980). For rendering, we may resample to a roughly uniform spacing $\Delta s$ to:
+- reduce vertex count in smooth regions,
+- maintain consistent visual density.
 
-WebGPU provides:
-- More predictable buffer updates.
-- Better support for modern GPU features.
-- Potential for custom shaders (e.g., screen-space thick lines) without relying on platform-dependent line width.
-
-**Implementation note.** Three.js WebGPU renderer is evolving; the code should detect availability and fall back gracefully.
-
-### 8.3 WebGL2 fallback
-
-WebGL2 is widely supported and sufficient for:
-- `BufferGeometry` updates with `DynamicDrawUsage`.
-- Rendering line segments or tube meshes.
-
-However:
-- Wide lines are not reliably supported across platforms.
-- Large dynamic meshes can cause CPU overhead if geometry is rebuilt each frame.
-
-Therefore, in WebGL2 fallback we prefer:
-- Batched `LineSegments` for many lines, or
-- A moderate number of tube meshes with instancing if available.
-
-### 8.4 Minimizing allocations and uploads
-
-Key strategies:
-
-1. **Reuse typed arrays**: allocate buffers for a maximum expected `N_tot` and reuse.
-2. **Partial updates**: if only colors change (e.g., toggling open/closed style), update color attribute only.
-3. **Chunking**: if `N_tot` is very large, split into chunks to avoid exceeding GPU buffer limits.
-
-**Assumption (explicit).** The backend can cap `N_tot` by limiting steps per line or number of seeds. This is consistent with interactive visualization goals and does not replace offline high-resolution tracing.
-
-### 8.5 Validation of performance claims
-
-Performance must be measured, not assumed. The repository should include benchmarks (project_spec.md mentions `bench/`). For visualization, measure:
-
-- `Δt_trace` on backend for a fixed seed set.
-- WebSocket throughput (bytes/s) for typical `N_tot`.
-- Frontend frame time and buffer upload time.
+However, resampling must preserve topology and avoid introducing artifacts near cusps or near the inner boundary. If resampling is implemented, it should be documented and validated against the raw trace (see Section 9).
 
 ---
 
-## 9. Future work: stereoscopic VR and time animation
+## 9. Validation
 
-### 9.1 Stereoscopic VR (WebXR)
+### 9.1 What “correctness” means for visualization
 
-A natural extension is immersive exploration of 3D topology using WebXR:
+Visualization correctness is not only “no crashes.” It includes:
+1. **Geometric integrity**: the polyline displayed matches the backend trace points (within float32 transport error).
+2. **Attribute integrity**: per-vertex $B$ values map correctly to colors (no endianness or stride bugs).
+3. **Topology integrity**: open/closed classification is consistent with tracer termination conditions.
+4. **Temporal integrity**: parameter state displayed matches the geometry (no out-of-order updates).
 
-- Render the same GSM scene with stereo cameras.
-- Use controller rays to select field lines and query metadata (e.g., footpoints, $B$).
-- Maintain unit scaling: 1 scene unit = $1\,R_E$; provide a scale factor for comfortable VR viewing while preserving relative geometry.
+### 9.2 Reproducible checks (manual + automated)
 
-**Limitation.** VR introduces strict frame-time constraints (typically 72–90 Hz). This requires decoupling trace updates from rendering and possibly reducing geometry complexity (prefer polylines over tubes).
+Because this task is documentation-only, we specify checks that should be implemented in the forthcoming verification report [Visualization Verification](../verification/visualization_verification.md) (forthcoming):
 
-### 9.2 Time animation and data-driven playback
+**Binary protocol round-trip test.**
+- Construct a small synthetic batch with known vertices and attributes.
+- Serialize to the binary format.
+- Parse in a minimal JS test harness (or Node) and assert equality of arrays.
 
-For research use, time-dependent sequences are essential:
+**Endianness test.**
+- Include a known float32 sentinel (e.g., 1.0) and verify it parses correctly.
 
-- Stream a time series of parameter sets (from OMNI/DSCOVR ingestion; project_spec.md §4).
-- For each time step $t_i$, trace and render field lines, producing an animation.
+**Out-of-order update test.**
+- Send two batches with `seq=1` and `seq=0` and verify the frontend discards the older one.
 
-We define a discrete time index $i$ and parameter vector $\mathbf{p}(t_i)$:
-$$
-\mathbf{p}(t_i)=\left(P_{\mathrm{dyn}}(t_i), B_y^{\mathrm{IMF}}(t_i), B_z^{\mathrm{IMF}}(t_i), \mathrm{Dst}(t_i), \psi(t_i)\right).
-\tag{12}
-$$
-**Source:** Parameter set is standard for Tsyganenko-class driving (Tsyganenko, 1995; Tsyganenko & Sitnov, 2005) and coordinate tilt definition (Russell, 1971; Hapgood, 1992).
-
-The animation system should support:
-- Fixed cadence playback (e.g., 1 min steps).
-- Scrubbing with a timeline.
-- Caching of trace frames to avoid recomputation when scrubbing.
-
-**Limitation.** Empirical models are quasi-static mappings; time animation is a sequence of static equilibria, not a self-consistent dynamical evolution (Tsyganenko, 2002 usage context). The UI must communicate this to avoid misinterpretation.
+**Visual sanity checks.**
+- With $P_{\mathrm{dyn}}$ increased, magnetopause should compress (if magnetopause surface is shown) consistent with Shue et al. (1998).
+- With strongly southward $B_z^{\mathrm{IMF}}<0$, topology should show more open field lines on the dayside in typical Tsyganenko model behavior (Tsyganenko, 1995; Tsyganenko & Sitnov, 2005). This is qualitative and must not be treated as a quantitative validation of reconnection physics.
 
 ---
 
-## 10. Limitations and scientific cautions
+## 10. Limitations and failure modes
 
-1. **Model validity domain.** Tsyganenko models are empirical fits with stated validity ranges in the original publications and Fortran distributions (Tsyganenko, 1989; Tsyganenko, 1995; Tsyganenko & Sitnov, 2005). Visualization outside those ranges may be misleading even if it renders smoothly.
-2. **Precision tradeoff.** Transport uses `float32` for performance; this can introduce small geometric errors in far-tail regions. Scientific analysis should use backend `float64` outputs, not the rendered mesh.
-3. **Connectivity classification sensitivity.** Open/closed classification depends on termination radii and boundary conditions (see `docs/theory/field_line_tracing.md`). Small numerical differences can flip classification near separatrices.
-4. **Perceptual bias.** Tube thickness and lighting can bias interpretation of field strength. If $B$ is encoded by color, avoid also encoding it by thickness unless explicitly stated.
-
----
-
-## 11. Validation
-
-This document specifies implementation behavior; validation consists of verifying that the visualization faithfully represents backend outputs and that the protocol is parsed correctly.
-
-### 11.1 Protocol validation (binary parsing)
-
-1. Create a backend test mode that emits a deterministic `TRACE_FRAME` with:
-   - $L=1$ line,
-   - $N_0=2$ vertices at known positions (e.g., $(1,0,0)$ and $(2,0,0)$ in $R_E$),
-   - optional $B$ magnitudes.
-2. In the frontend, parse the frame and assert:
-   - header fields match,
-   - offsets are `[0,2]`,
-   - positions array length is 6 and values match exactly (float32),
-   - geometry renders a segment of length $1\,R_E$ along +$x$.
-
-**Note.** This is a software validation, not a physics validation.
-
-### 11.2 Rendering validation (coordinate sanity)
-
-Render GSM axes and verify:
-- +$x$ points sunward (Russell, 1971; Hapgood, 1992),
-- Earth sphere is centered at origin with radius $1\,R_E$,
-- A known dipole-like field line (if using a dipole test mode) is symmetric about the $x$–$z$ plane as expected for $B_y^{\mathrm{IMF}}=0$ (qualitative check; dipole physics is standard and consistent with IGRF low-degree behavior, Alken et al., 2021).
-
-### 11.3 End-to-end validation (parameter echo)
-
-For each received `TRACE_FRAME`, display the embedded parameters $(P_{\mathrm{dyn}},B_y^{\mathrm{IMF}},B_z^{\mathrm{IMF}},\mathrm{Dst},\psi)$ from the header and confirm they match the UI slider state. This prevents mislabeling frames when updates are asynchronous.
+1. **Float32 transport precision.** Positions and attributes are transported as float32; this can introduce small discrepancies relative to float64 backend values. This is acceptable for visualization but not for high-precision analysis.
+2. **Tube geometry scalability.** CPU-generated tubes do not scale to thousands of lines; use segment rendering for interactive work.
+3. **Topology classification depends on termination logic.** “Open vs closed” is only as meaningful as the tracer’s boundary definitions (inner radius, outer radius, magnetopause intersection). These definitions must be consistent with the physics docs (Tsyganenko, 2002; Shue et al., 1998).
+4. **Coordinate-frame confusion.** The scene is GSM; any mixing of GEO/SM/GSE without explicit transforms will produce misleading visuals (Russell, 1971; Hapgood, 1992). The UI should label the frame.
 
 ---
 
-## 12. Bibliography
+## 11. Future work: stereoscopic VR and time animation
 
-- Alken, P., et al. (2021). *International Geomagnetic Reference Field: the thirteenth generation.* Earth, Planets and Space, 73, 49.
-- Dormand, J. R., & Prince, P. J. (1980). *A family of embedded Runge–Kutta formulae.* Journal of Computational and Applied Mathematics, 6, 19–26.
-- Hapgood, M. A. (1992). *Space physics coordinate transformations: A user guide.* Planetary and Space Science, 40(5), 711–717.
-- Russell, C. T. (1971). *Geophysical coordinate transformations.* Cosmic Electrodynamics, 2, 184–196.
-- Shue, J.-H., et al. (1998). *Magnetopause location under extreme solar wind conditions.* Journal of Geophysical Research, 103(A8), 17691–17700.
-- Tsyganenko, N. A. (1989). *A magnetospheric magnetic field model with a warped tail current sheet.* Planetary and Space Science, 37(1), 5–20.
-- Tsyganenko, N. A. (1995). *Modeling the Earth's magnetospheric magnetic field confined within a realistic magnetopause.* Journal of Geophysical Research, 100(A4), 5599–5612.
-- Tsyganenko, N. A., & Sitnov, M. I. (2005). *Modeling the dynamics of the inner magnetosphere during strong geomagnetic storms.* Journal of Geophysical Research, 110, A03208.
+### 11.1 Stereoscopic VR
+
+A VR mode (WebXR) can provide depth perception for complex 3D topology (cusp, tail lobes). Engineering considerations:
+- maintain 72–90 Hz in-headset render rate,
+- reduce geometry complexity (LOD) and prefer line segments,
+- use foveated rendering if available.
+
+The scientific value is primarily qualitative exploration; quantitative analysis still relies on exported traces.
+
+### 11.2 Time animation
+
+Time animation requires a time-dependent parameter stream:
+- solar wind and IMF time series,
+- Dst/SYM-H time series,
+- time-dependent transforms (dipole tilt $\psi$) (Hapgood, 1992).
+
+Two approaches:
+1. **Keyframe streaming**: backend streams a sequence of batches with timestamps; frontend interpolates camera only.
+2. **Client-side caching**: frontend caches multiple batches and scrubs time without re-requesting.
+
+Because Tsyganenko models are empirical and parameter-driven (Tsyganenko, 1995; Tsyganenko & Sitnov, 2005), time animation is conceptually straightforward but can be bandwidth-heavy. Compression (delta encoding) and LOD become important.
+
+---
+
+## Bibliography
+
+- Alken, P., et al. (2021). *International Geomagnetic Reference Field: the thirteenth generation.* Earth, Planets and Space, 73, 49. (IGRF definition and coefficients)
+- Dormand, J. R., & Prince, P. J. (1980). *A family of embedded Runge–Kutta formulae.* Journal of Computational and Applied Mathematics, 6, 19–26. (RK45 method used by tracer)
+- Hapgood, M. A. (1992). *Space physics coordinate transformations: A user guide.* Planetary and Space Science, 40(5), 711–717. (Time-dependent coordinate transforms)
+- Russell, C. T. (1971). *Geophysical coordinate transformations.* Cosmic Electrodynamics, 2, 184–196. (GSM definition and conventions)
+- Shue, J.-H., et al. (1998). *Magnetopause location under extreme solar wind conditions.* Journal of Geophysical Research, 103(A8), 17691–17700. (Magnetopause surface parameterization used for context/termination)
+- Tsyganenko, N. A. (1989). *A magnetospheric magnetic field model with a warped tail current sheet.* Planetary and Space Science, 37(1), 5–20. (Tail warping context)
+- Tsyganenko, N. A. (1995). *Modeling the Earth's magnetospheric magnetic field confined within a realistic magnetopause.* Journal of Geophysical Research, 100(A4), 5599–5612. (T96 model parameter dependence)
+- Tsyganenko, N. A., & Sitnov, M. I. (2005). *Modeling the dynamics of the inner magnetosphere during strong geomagnetic storms.* Journal of Geophysical Research, 110, A03208. (Storm-time dynamics context)
+
+---
+
+## Related Documents
+
+**References (cross-links used in this document):**
+- [Project Specification](../../project_spec.md)
+- [Field Line Tracing (Theory)](../theory/field_line_tracing.md)
+- [Tsyganenko Models (Theory)](../theory/tsyganenko_models.md)
+- [IGRF Theory](../theory/igrf.md)
+- [Visualization Verification](../verification/visualization_verification.md) (forthcoming)
+- [Tracer Implementation](./tracer.md) (forthcoming)
+- [Server Implementation](./server.md) (forthcoming)
+
+**Documents that depend on this one (expected):**
+- `docs/verification/visualization_verification.md` (forthcoming)
+- `docs/impl/server.md` (forthcoming)
+- `docs/impl/tracer.md` (forthcoming)
+- `docs/impl/web_frontend.md` (forthcoming)
+- `docs/latex/` technical report chapter on visualization (forthcoming)

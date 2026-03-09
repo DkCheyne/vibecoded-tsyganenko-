@@ -2,7 +2,7 @@
 
 **Scope.** This document provides a research-grade, implementation-oriented theory description of the **Tsyganenko (1995)** “T96” empirical external magnetic field model, intended for GPU-accelerated evaluation in **GSM** coordinates. The emphasis is on (i) the modular decomposition into current systems, (ii) the mathematical structure of each module, (iii) the solar-wind/geomagnetic parameterization, and (iv) the magnetopause boundary specification via **Shue et al. (1998)**.
 
-**Repository context.** This theory document supports the external-field evaluator in `src/tsyganenko/` and is used by the field-line tracer described in [Field Line Tracing](./field_line_tracing.md). High-level system context is in [`project_spec.md`](../../project_spec.md). Internal-field theory is in [IGRF Theory](./igrf.md). A corresponding verification report is expected at [Verification](../verification/t96_verification.md) (forthcoming).
+**Repository context.** This theory document supports the external-field evaluator in `src/tsyganenko/` and is used by the field-line tracer described in [Field Line Tracing](./field_line_tracing.md). High-level system context is in [`project_spec.md`](../../project_spec.md). Internal-field theory is in [IGRF Theory](./igrf.md). A corresponding verification report is expected at [Verification](../verification/t96_verification.md) (forthcoming). Implementation notes are expected at [T96 Implementation](../impl/t96.md) (forthcoming).
 
 **Hard constraint (coefficients).** Numerical coefficients and basis-function constants used in T96 are **not reproduced here** to avoid transcription errors. They must be taken from the authoritative Fortran distribution and/or GEOPACK sources:
 - Tsyganenko modeling page (Fortran sources): https://geo.phys.spbu.ru/~tsyganenko/modeling.html
@@ -28,7 +28,7 @@ All vectors are in GSM unless explicitly stated. Distances are in $R_E$, magneti
 | $\mathbf{r}=(x,y,z)$ | $R_E$ | Position vector in GSM Cartesian coordinates |
 | $r$ | $R_E$ | Radial distance, $r=\|\mathbf{r}\|$ |
 | $\theta$ | rad | Solar zenith angle from +$x$ axis, $\theta=\arccos(x/r)$ (used for magnetopause) |
-| $\phi$ | rad | Azimuth about +$x$ axis in the $y$–$z$ plane; convention must match implementation |
+| $\varphi$ | rad | Azimuth about +$x$ axis in the $y$–$z$ plane, $\varphi=\mathrm{atan2}(z,y)$ (used for magnetopause) |
 | $\psi$ | rad | Geodipole tilt angle in GSM (Russell, 1971; Hapgood, 1992) |
 | $\mathbf{B}$ | nT | Total magnetic field used by the simulation |
 | $\mathbf{B}_{\mathrm{int}}$ | nT | Internal field (IGRF or dipole), see [IGRF Theory](./igrf.md) |
@@ -50,10 +50,11 @@ All vectors are in GSM unless explicitly stated. Distances are in $R_E$, magneti
 | $F(\mathbf{r})$ | – | Implicit magnetopause function with $S=\{\mathbf{r}:F(\mathbf{r})=0\}$ |
 | $\hat{\mathbf{n}}$ | – | Outward unit normal to $S$ |
 | $\mathbf{B}_\perp$ | nT | Normal component at $S$: $\mathbf{B}_\perp=(\mathbf{B}\cdot\hat{\mathbf{n}})\hat{\mathbf{n}}$ |
-| $\mathbf{B}_\parallel$ | nT | Tangential component at $S$: $\mathbf{B}_\parallel=\mathbf{B}-\mathbf{B}_\perp$ |
+| $\mathbf{B}_\parallel$ | nT | Tangential component at $S$: $\mathbf{B}_\parallel=\mathbf{{B}}-\mathbf{B}_\perp$ |
 | $r_0$ | $R_E$ | Subsolar magnetopause standoff distance (Shue et al., 1998) |
 | $\alpha$ | – | Magnetopause flaring parameter (Shue et al., 1998) |
 | $R_{\mathrm{mp}}(\theta)$ | $R_E$ | Magnetopause radius as a function of $\theta$ (Shue et al., 1998) |
+| $\mu_0$ | N/A | Vacuum permeability (appears only in conceptual current–field relations; not used numerically in T96) |
 
 ### 1.2 Coordinate-frame policy (GSM primary)
 
@@ -68,7 +69,7 @@ GSM is defined such that $\hat{\mathbf{x}}$ points from Earth to Sun, $\hat{\mat
 The magnetospheric magnetic field is produced by a coupled system of currents driven by solar wind forcing and internal plasma dynamics. First-principles global MHD models can reproduce many features but are computationally expensive and sensitive to boundary conditions and closure assumptions (contextual discussion in Tsyganenko, 2002). Empirical models instead fit parametric representations of current systems to large spacecraft magnetometer datasets, yielding fast evaluation suitable for:
 - real-time visualization and monitoring,
 - large ensembles of field-line traces (see [Field Line Tracing](./field_line_tracing.md)),
-- inverse problems and data assimilation pipelines where repeated evaluation is required.
+- inverse problems and parameter scans where repeated evaluation is required.
 
 T96 (Tsyganenko, 1995) is a key “second-generation” Tsyganenko model that explicitly incorporates:
 - solar wind dynamic pressure dependence (magnetopause compression/expansion),
@@ -142,427 +143,424 @@ $$
 $$
 where:
 - $\mathbf{p}=(P_{\mathrm{dyn}},B_y^{\mathrm{IMF}},B_z^{\mathrm{IMF}},\mathrm{Dst},\psi)$ is the input parameter vector,
-- $a_k(\mathbf{p})$ are scalar amplitudes,
-- $\mathbf{f}_k(\mathbf{r};\psi)$ are basis fields that encode the geometry and tilt dependence,
-- $K$ is the number of basis fields used in the model.
+- $a_k(\mathbf{p})$ are scalar amplitudes (dimensionless in the “unit field” convention),
+- $\mathbf{f}_k$ are basis fields in nT for unit amplitude.
 
-**Source:** Tsyganenko (1995), linear superposition of modules with parameter-dependent amplitudes; Tsyganenko (2002), general structure of Tsyganenko models. The explicit list of basis fields and their coefficients is in the T96 Fortran source (Tsyganenko modeling page).
+**Source:** Tsyganenko (1995), linear superposition of basis fields with parameter-dependent amplitudes; Tsyganenko (2002), general Tsyganenko model architecture.
 
-Equation (3) is the key to GPU acceleration: for a batch of positions $\{\mathbf{r}_i\}$, one evaluates each $\mathbf{f}_k(\mathbf{r}_i;\psi)$ and then forms a weighted sum with $a_k(\mathbf{p})$.
+Equation (3) is the key to GPU acceleration: for a batch of positions $\{\mathbf{r}_i\}$, the basis fields can be evaluated in parallel, and the amplitudes $a_k$ are computed once per time step (or per parameter update) and broadcast across the batch.
 
-### 4.2 Magnetopause boundary condition and shielding concept
+### 4.2 Shielding as a boundary condition at the magnetopause
 
-Let the magnetopause be a surface $S$ defined by $F(\mathbf{r})=0$ with outward unit normal $\hat{\mathbf{n}}=\nabla F/\|\nabla F\|$. A common confinement condition is that the total field has no normal component at the boundary (perfect tangential field):
+T96 enforces confinement within a magnetopause by ensuring that the total field satisfies an appropriate boundary condition at the magnetopause surface $S$ (Tsyganenko, 1995). A common statement of the confinement requirement is that the normal component of the *disturbance* field vanishes at $S$ (equivalently, the magnetopause currents cancel the normal component of the internal + magnetospheric source fields at the boundary). In abstract form:
 $$
-\mathbf{B}(\mathbf{r})\cdot \hat{\mathbf{n}}(\mathbf{r}) = 0,\qquad \mathbf{r}\in S.
+\mathbf{B}_{\mathrm{tot}}(\mathbf{r})\cdot \hat{\mathbf{n}}(\mathbf{r}) = 0,
+\qquad \mathbf{r}\in S,
 \tag{4}
 $$
-**Source:** Tsyganenko (1995), confinement within a magnetopause via shielding fields; Tsyganenko (2002), discussion of shielding in Tsyganenko models.
+where $\hat{\mathbf{n}}$ is the outward unit normal to $S$.
 
-T96 enforces Eq. (4) approximately by adding shielding fields to each source contribution. In a generic linear setting, write an “unshielded” source field $\mathbf{B}^{(0)}$ and a shielding correction $\mathbf{B}^{(\mathrm{sh})}$:
+**Source:** Tsyganenko (1995), confinement within a realistic magnetopause via shielding; see Tsyganenko (1995) discussion of boundary conditions and shielding fields (equation numbering in the paper should be consulted directly for the exact boundary statement used).
+
+**Important limitation (equation specificity).** The exact boundary condition used in T96 (e.g., whether Eq. (4) applies to the total field, the external field, or the disturbance field relative to a reference) is specified in Tsyganenko (1995) and implemented in the Fortran code. This document uses Eq. (4) as the conceptual statement of “no normal flux through the magnetopause,” but implementers must follow the Fortran routine logic for the precise quantity being shielded (Tsyganenko, 1995; Tsyganenko modeling page).
+
+### 4.3 Shielded source fields and linearity
+
+Because the model is linear in the basis fields, shielding can be applied by replacing each unshielded source basis field $\mathbf{f}_k^{(0)}$ with a shielded version:
 $$
-\mathbf{B}^{(\mathrm{shielded})}(\mathbf{r})=\mathbf{B}^{(0)}(\mathbf{r})+\mathbf{B}^{(\mathrm{sh})}(\mathbf{r}),
+\mathbf{f}_k(\mathbf{r};\psi)=\mathbf{f}_k^{(0)}(\mathbf{r};\psi)+\mathbf{f}_k^{(\mathrm{sh})}(\mathbf{r};\psi),
 \tag{5}
 $$
-**Source:** Tsyganenko (1995), shielding-field construction; Tsyganenko (2002), model structure.
+where $\mathbf{f}_k^{(\mathrm{sh})}$ is a shielding correction field chosen so that the boundary condition is satisfied when the full superposition is formed.
 
-and choose $\mathbf{B}^{(\mathrm{sh})}$ so that the boundary condition is satisfied:
-$$
-\left[\mathbf{B}^{(0)}(\mathbf{r})+\mathbf{B}^{(\mathrm{sh})}(\mathbf{r})\right]\cdot \hat{\mathbf{n}}(\mathbf{r})\approx 0,\qquad \mathbf{r}\in S.
-\tag{6}
-$$
-**Source:** Tsyganenko (1995), shielding procedure; Tsyganenko (2002), shielding discussion.
+**Source:** Tsyganenko (1995), shielding fields added to source fields; Tsyganenko (2002), shielding concept across Tsyganenko models.
 
-> **Nontrivial detail (basis choice).** The functional form of $\mathbf{B}^{(\mathrm{sh})}$ is not arbitrary: T96 uses a specific set of shielding basis fields and a specific fitting/constraint procedure. Those basis fields and their coefficients are defined in the Fortran source distribution and in Tsyganenko (1995) (see the paper’s model description and the code’s parameter blocks). This document does not reproduce those coefficients.
-
-### 4.3 Module-level decomposition consistent with shielding
-
-A practical way to express the T96 field consistent with the Fortran structure is:
-$$
-\mathbf{B}_{\mathrm{T96}}(\mathbf{r};\mathbf{p})
-=
-\sum_{m\in\{\mathrm{RC},\mathrm{TAIL},\mathrm{FAC},\mathrm{IMF}\}}
-\left[
-\mathbf{B}^{(0)}_{m}(\mathbf{r};\mathbf{p})
-+
-\mathbf{B}^{(\mathrm{sh})}_{m}(\mathbf{r};\mathbf{p})
-\right],
-\tag{7}
-$$
-**Source:** Tsyganenko (1995), module-wise shielding; Tsyganenko (2002), overview of Tsyganenko model composition.
-
-Equation (7) emphasizes that “Chapman–Ferraro” effects are not necessarily a single additive term $\mathbf{B}_{\mathrm{CF}}$; rather, shielding is distributed across modules. The conceptual decomposition in Eq. (2) remains useful for physical interpretation.
+In the Fortran distribution, the shielding fields are typically represented by additional basis functions with coefficients computed from the magnetopause shape and/or pre-fit parameters (Tsyganenko, 1995; Fortran source at Tsyganenko modeling page). The explicit functional forms and coefficient arrays are not reproduced here; see the Fortran parameter blocks and subroutines.
 
 ---
 
-## 5. Mathematical formulation of each current system module (T96)
+## 5. Module-by-module formulation (ring current, tail, FAC, interconnection, magnetopause)
 
-This section describes the mathematical *structure* of each module as used in T96. Because the exact basis functions and coefficients are extensive and are most reliably obtained from the Fortran distribution, we present the formulation at the level of (i) basis-field superposition, (ii) parameter-dependent amplitudes, and (iii) coordinate/tilt scalings. Where the original papers provide explicit equations, we cite them; where the paper defers to code-level constants, we cite the Fortran source location.
+This section describes the mathematical structure of each module. Because T96 is distributed as a set of Fortran routines with embedded coefficient arrays, the most reliable “equation-level” specification is the combination of:
+- Tsyganenko (1995) paper (conceptual and some explicit formulae),
+- Tsyganenko (2002) review paper (model-family context and clarifications),
+- the authoritative Fortran source (exact coefficients and basis definitions).
 
-### 5.1 Ring current module: symmetric + partial components
+Per repository policy, we do **not** guess coefficients. Where an equation requires coefficients not explicitly printed in the papers, we cite the Fortran source location.
 
-T96 represents the ring current field as a superposition of a symmetric ring current and an asymmetric (partial) ring current, each with its own shielding correction. In the basis-field language:
+### 5.1 Ring current module $\mathbf{B}_{\mathrm{RC}}$
+
+#### 5.1.1 Decomposition into symmetric and partial components
+
+T96 represents the ring current as a sum of a symmetric ring current (SRC) and a partial ring current (PRC) contribution:
 $$
 \mathbf{B}_{\mathrm{RC}}(\mathbf{r};\mathbf{p})
 =
-a_{\mathrm{SRC}}(\mathbf{p})\,\mathbf{f}_{\mathrm{SRC}}(\mathbf{r};\psi)
+A_{\mathrm{SRC}}(\mathbf{p})\,\mathbf{f}_{\mathrm{SRC}}(\mathbf{r};\psi)
 +
-a_{\mathrm{PRC}}(\mathbf{p})\,\mathbf{f}_{\mathrm{PRC}}(\mathbf{r};\psi),
-\tag{8}
+A_{\mathrm{PRC}}(\mathbf{p})\,\mathbf{f}_{\mathrm{PRC}}(\mathbf{r};\psi).
+\tag{6}
 $$
-**Source:** Tsyganenko (1995), ring current decomposition (symmetric + partial) and parameterization; Tsyganenko (2002), summary of ring current modules in Tsyganenko models. Exact basis definitions and constants: T96 Fortran source (Tsyganenko modeling page).
+**Source:** Tsyganenko (1995), ring current representation including symmetric and partial components; Tsyganenko (2002), summary of ring current modules in Tsyganenko models.
 
-The amplitudes $a_{\mathrm{SRC}}$ and $a_{\mathrm{PRC}}$ are functions of geomagnetic activity and solar wind conditions. In T96, Dst is the primary proxy for ring current intensity, so the amplitude functions are of the general form:
+Here $\mathbf{f}_{\mathrm{SRC}}$ and $\mathbf{f}_{\mathrm{PRC}}$ are unit-amplitude basis fields (including shielding), and $A_{\mathrm{SRC}}$, $A_{\mathrm{PRC}}$ are amplitudes parameterized by $\mathrm{Dst}$ and other inputs (Tsyganenko, 1995).
+
+#### 5.1.2 Dst dependence (amplitude scaling)
+
+T96 uses Dst as a proxy for ring current intensity. In the abstract amplitude form:
 $$
-a_{\mathrm{SRC}}(\mathbf{p}) = \mathcal{A}_{\mathrm{SRC}}(\mathrm{Dst},P_{\mathrm{dyn}},B_y^{\mathrm{IMF}},B_z^{\mathrm{IMF}}),
+A_{\mathrm{SRC}}(\mathbf{p}) = \mathcal{G}_{\mathrm{SRC}}(\mathrm{Dst},P_{\mathrm{dyn}}),
 \qquad
-a_{\mathrm{PRC}}(\mathbf{p}) = \mathcal{A}_{\mathrm{PRC}}(\mathrm{Dst},P_{\mathrm{dyn}},B_y^{\mathrm{IMF}},B_z^{\mathrm{IMF}}),
-\tag{9}
+A_{\mathrm{PRC}}(\mathbf{p}) = \mathcal{G}_{\mathrm{PRC}}(\mathrm{Dst},P_{\mathrm{dyn}},B_y^{\mathrm{IMF}},B_z^{\mathrm{IMF}}),
+\tag{7}
 $$
-**Source:** Tsyganenko (1995), dependence of ring current terms on Dst and solar wind; Tsyganenko (2002), parameterization overview. Exact functional forms and coefficients: T96 Fortran source (Tsyganenko modeling page).
+where $\mathcal{G}_{\mathrm{SRC}}$ and $\mathcal{G}_{\mathrm{PRC}}$ are scalar functions defined by Tsyganenko (1995) and implemented in the Fortran code.
 
-> **Implementation note (do not guess coefficients).** The explicit formulas for $\mathcal{A}_{\mathrm{SRC}}$ and $\mathcal{A}_{\mathrm{PRC}}$ (including any offsets, saturations, and pressure scalings) must be taken from the Fortran routine implementing T96 (often distributed as `T96_01` or similar) and/or the parameter tables in Tsyganenko (1995). This document does not reproduce numeric constants.
+**Source:** Tsyganenko (1995), parameterization of ring current intensity by Dst and solar wind conditions; Fortran source at Tsyganenko modeling page for exact functional forms and coefficients.
 
-### 5.2 Cross-tail current sheet module
+**Implementation note.** In GPU code, Eq. (7) is evaluated once per parameter update to produce scalar amplitudes, then applied to all points in the batch.
 
-The tail current module in T96 is designed to reproduce the stretched nightside field and its dependence on dipole tilt and activity. In basis form:
+### 5.2 Cross-tail current sheet module $\mathbf{B}_{\mathrm{TAIL}}$
+
+#### 5.2.1 Tail field as a superposition of sheet-current basis fields
+
+T96 represents the tail current system using one or more basis fields corresponding to a finite-thickness current sheet with warping/twisting controlled by dipole tilt and activity (Tsyganenko, 1995; Tsyganenko, 1989). In abstract form:
 $$
 \mathbf{B}_{\mathrm{TAIL}}(\mathbf{r};\mathbf{p})
 =
-a_{\mathrm{TAIL}}(\mathbf{p})\,\mathbf{f}_{\mathrm{TAIL}}(\mathbf{r};\psi)
-+
-\sum_{j} a_{\mathrm{TAIL},j}(\mathbf{p})\,\mathbf{f}_{\mathrm{TAIL},j}^{(\mathrm{sh})}(\mathbf{r};\psi),
-\tag{10}
+\sum_{j=1}^{J_{\mathrm{tail}}} A_{\mathrm{tail},j}(\mathbf{p})\,\mathbf{f}_{\mathrm{tail},j}(\mathbf{r};\psi).
+\tag{8}
 $$
-**Source:** Tsyganenko (1995), tail current with shielding; Tsyganenko (1989), warped tail current sheet concept; Tsyganenko (2002), tail module overview. Exact basis definitions and constants: T96 Fortran source (Tsyganenko modeling page).
+**Source:** Tsyganenko (1995), tail current representation in T96; Tsyganenko (1989), warped tail current sheet concept; Tsyganenko (2002), model-family summary.
 
-The tail current sheet is “warped” with dipole tilt. A generic way to express warping is to introduce a transformed coordinate $z^\prime$ that measures distance from the current sheet midplane:
+The number of tail basis fields $J_{\mathrm{tail}}$ and their explicit forms are defined in the Fortran source (Tsyganenko modeling page). The paper provides the physical description and some analytic structure, but the full coefficient set is code-defined.
+
+#### 5.2.2 Tail warping with dipole tilt
+
+A key feature is the dependence of the tail current sheet geometry on dipole tilt $\psi$ (Tsyganenko, 1989; Tsyganenko, 1995). In general, this is implemented by replacing $z$ with a warped coordinate $z^\prime$:
 $$
 z^\prime = z - z_{\mathrm{cs}}(x,y;\psi),
-\tag{11}
+\tag{9}
 $$
-**Source:** Tsyganenko (1989), warped current sheet formulation (concept and functional dependence); Tsyganenko (1995), inclusion of tilt-dependent warping in T96. Exact $z_{\mathrm{cs}}$ form and coefficients: T96 Fortran source (Tsyganenko modeling page).
+where $z_{\mathrm{cs}}$ is the current sheet displacement (warping function).
 
-In Eq. (11), $z_{\mathrm{cs}}(x,y;\psi)$ is the current sheet displacement (warp) as a function of position and tilt. The tail basis field $\mathbf{f}_{\mathrm{TAIL}}$ is then constructed from analytic expressions for the magnetic field of a finite-thickness current sheet expressed in terms of $z^\prime$ and other scale parameters (Tsyganenko, 1995; Tsyganenko, 1989). The explicit analytic expressions and scale lengths are given in the T96 paper and code; this document does not reproduce them.
+**Source:** Tsyganenko (1989), warped current sheet formulation; Tsyganenko (1995), incorporation of tilt effects in T96 tail module.
 
-### 5.3 Magnetopause Chapman–Ferraro currents and shielding fields
+**Hard constraint (no guessed form).** The explicit functional form of $z_{\mathrm{cs}}(x,y;\psi)$ and any additional twisting terms used in T96 must be taken from Tsyganenko (1989) and/or the T96 Fortran implementation. This document does not reproduce a specific $z_{\mathrm{cs}}$ formula because multiple variants exist across Tsyganenko models and transcription errors would be scientifically harmful (Tsyganenko, 1989; Tsyganenko, 1995; Fortran source at Tsyganenko modeling page).
 
-In T96, magnetopause confinement is achieved by shielding each source field so that the normal component at the magnetopause is (approximately) canceled (Tsyganenko, 1995). In the basis-field language, for each module $m$:
-$$
-\mathbf{B}_{m}^{(\mathrm{shielded})}(\mathbf{r};\mathbf{p})
-=
-\mathbf{B}_{m}^{(0)}(\mathbf{r};\mathbf{p})
-+
-\sum_{j=1}^{J_m} c_{m,j}(\mathbf{p})\,\mathbf{g}_{m,j}(\mathbf{r}),
-\tag{12}
-$$
-**Source:** Tsyganenko (1995), shielding fields as linear combinations of auxiliary basis functions; Tsyganenko (2002), shielding overview. Exact $\mathbf{g}_{m,j}$ and $c_{m,j}$: T96 Fortran source (Tsyganenko modeling page).
+### 5.3 Region 1 field-aligned current module $\mathbf{B}_{\mathrm{FAC}}$
 
-The coefficients $c_{m,j}(\mathbf{p})$ are chosen so that Eq. (6) holds in a least-squares or collocation sense on the magnetopause surface (Tsyganenko, 1995). In abstract linear-algebra form, if one enforces the boundary condition at a set of $N$ surface points $\{\mathbf{r}_i\}_{i=1}^N\subset S$, then:
-$$
-\left(\mathbf{B}_{m}^{(0)}(\mathbf{r}_i;\mathbf{p})+\sum_{j=1}^{J_m} c_{m,j}(\mathbf{p})\,\mathbf{g}_{m,j}(\mathbf{r}_i)\right)\cdot \hat{\mathbf{n}}(\mathbf{r}_i)\approx 0,\qquad i=1,\dots,N.
-\tag{13}
-$$
-**Source:** Tsyganenko (1995), shielding coefficient determination by enforcing boundary conditions; Tsyganenko (2002), discussion of confinement.
-
-Equation (13) yields a linear system for $\{c_{m,j}\}$ at fixed $\mathbf{p}$. In practice, T96 uses a pre-derived analytic or semi-analytic procedure embedded in the Fortran code rather than solving a large system at runtime; the exact method is part of the model definition (Tsyganenko, 1995; Fortran source).
-
-### 5.4 Region 1 field-aligned current (FAC) module
-
-T96 includes a Region 1 FAC system parameterized by solar wind and IMF conditions (Tsyganenko, 1995). In basis form:
+T96 includes a Region 1 FAC system parameterized by solar wind and IMF conditions (Tsyganenko, 1995). In basis-field form:
 $$
 \mathbf{B}_{\mathrm{FAC}}(\mathbf{r};\mathbf{p})
 =
-a_{\mathrm{FAC}}(\mathbf{p})\,\mathbf{f}_{\mathrm{FAC}}(\mathbf{r};\psi)
-+
-\sum_{j} a_{\mathrm{FAC},j}(\mathbf{p})\,\mathbf{f}_{\mathrm{FAC},j}^{(\mathrm{sh})}(\mathbf{r};\psi).
-\tag{14}
+\sum_{m=1}^{M_{\mathrm{FAC}}} A_{\mathrm{FAC},m}(\mathbf{p})\,\mathbf{f}_{\mathrm{FAC},m}(\mathbf{r};\psi).
+\tag{10}
 $$
-**Source:** Tsyganenko (1995), inclusion of Region 1 FAC and shielding; Tsyganenko (2002), FAC module overview. Exact basis definitions and constants: T96 Fortran source (Tsyganenko modeling page).
+**Source:** Tsyganenko (1995), inclusion of Region 1 FAC system; Tsyganenko (2002), FAC modules in Tsyganenko models.
 
-The amplitude $a_{\mathrm{FAC}}(\mathbf{p})$ depends on IMF and solar wind driving. In T96, IMF $B_y^{\mathrm{IMF}}$ and $B_z^{\mathrm{IMF}}$ are explicit inputs, so the amplitude is of the general form:
-$$
-a_{\mathrm{FAC}}(\mathbf{p})=\mathcal{A}_{\mathrm{FAC}}(P_{\mathrm{dyn}},B_y^{\mathrm{IMF}},B_z^{\mathrm{IMF}},\mathrm{Dst}),
-\tag{15}
-$$
-**Source:** Tsyganenko (1995), FAC dependence on IMF and activity; Tsyganenko (2002), parameterization overview. Exact functional form and coefficients: T96 Fortran source (Tsyganenko modeling page).
+The FAC basis fields $\mathbf{f}_{\mathrm{FAC},m}$ are constructed to represent large-scale Birkeland current patterns and their shielding. The exact basis definitions and coefficients are in the Fortran source (Tsyganenko modeling page).
 
-### 5.5 Interconnection field / IMF penetration module
+### 5.4 Interconnection / IMF penetration module $\mathbf{B}_{\mathrm{IMF}}$
 
-T96 includes an “interconnection” field representing IMF penetration into the magnetosphere (Tsyganenko, 1995). In basis form:
+T96 includes an “interconnection field” representing IMF-related penetration into the magnetosphere (Tsyganenko, 1995; Tsyganenko, 2002). In basis-field form:
 $$
 \mathbf{B}_{\mathrm{IMF}}(\mathbf{r};\mathbf{p})
 =
-a_{y}(\mathbf{p})\,\mathbf{f}_{y}(\mathbf{r};\psi)
+A_{y}(\mathbf{p})\,\mathbf{f}_{y}(\mathbf{r};\psi)
 +
-a_{z}(\mathbf{p})\,\mathbf{f}_{z}(\mathbf{r};\psi),
-\tag{16}
+A_{z}(\mathbf{p})\,\mathbf{f}_{z}(\mathbf{r};\psi),
+\tag{11}
 $$
-**Source:** Tsyganenko (1995), IMF-related penetration/interconnection field; Tsyganenko (2002), IMF penetration discussion. Exact basis definitions and constants: T96 Fortran source (Tsyganenko modeling page).
+where $A_y$ and $A_z$ are amplitudes driven by $B_y^{\mathrm{IMF}}$ and $B_z^{\mathrm{IMF}}$ (and possibly other inputs), and $\mathbf{f}_y$, $\mathbf{f}_z$ are corresponding shielded basis fields.
 
-The amplitudes $a_y$ and $a_z$ are functions of IMF components and may include nonlinear dependence and/or saturation:
-$$
-a_y(\mathbf{p})=\mathcal{A}_y(B_y^{\mathrm{IMF}},B_z^{\mathrm{IMF}},P_{\mathrm{dyn}}),
-\qquad
-a_z(\mathbf{p})=\mathcal{A}_z(B_y^{\mathrm{IMF}},B_z^{\mathrm{IMF}},P_{\mathrm{dyn}}).
-\tag{17}
-$$
-**Source:** Tsyganenko (1995), IMF dependence; Tsyganenko (2002), overview. Exact functional forms and coefficients: T96 Fortran source (Tsyganenko modeling page).
+**Source:** Tsyganenko (1995), IMF penetration/interconnection component; Tsyganenko (2002), discussion of IMF-related terms in Tsyganenko models; Fortran source at Tsyganenko modeling page for exact amplitude functions and coefficients.
 
-> **Physical interpretation.** The basis fields $\mathbf{f}_y$ and $\mathbf{f}_z$ represent the magnetospheric response to IMF $B_y$ and $B_z$ forcing, respectively, after shielding by magnetopause currents (Tsyganenko, 1995; Tsyganenko, 2002). In practice, these fields introduce dawn–dusk asymmetry ($B_y$) and north–south topology changes ($B_z$) that are essential for cusp and tail-lobe structure.
+### 5.5 Magnetopause Chapman–Ferraro / shielding module $\mathbf{B}_{\mathrm{CF}}$
+
+In T96, the magnetopause currents are not typically evaluated as a standalone “Chapman–Ferraro field” from an explicit surface current density. Instead, their effect is represented through shielding fields that enforce the boundary condition (Tsyganenko, 1995). Conceptually, one may write:
+$$
+\mathbf{B}_{\mathrm{CF}}(\mathbf{r};\mathbf{p})
+=
+\sum_{q=1}^{Q} A_{\mathrm{sh},q}(\mathbf{p})\,\mathbf{f}_{\mathrm{sh},q}(\mathbf{r};\psi),
+\tag{12}
+$$
+where $\mathbf{f}_{\mathrm{sh},q}$ are shielding basis fields and $A_{\mathrm{sh},q}$ are coefficients chosen (or pre-fit) to cancel the normal component at the magnetopause.
+
+**Source:** Tsyganenko (1995), shielding fields and confinement; Tsyganenko (2002), shielding concept; Fortran source at Tsyganenko modeling page for the exact shielding basis and coefficients.
+
+**Implementation note.** In code, shielding is often “baked into” each module’s basis fields (Eq. (5)) rather than computed as a separate sum (Eq. (12)). Both views are equivalent by linearity.
 
 ---
 
-## 6. Parameterization by solar wind and geomagnetic indices
+## 6. Parameterization by solar wind and geomagnetic inputs
 
-T96 uses a small set of driving parameters: solar wind dynamic pressure $P_{\mathrm{dyn}}$, IMF components $B_y^{\mathrm{IMF}}$ and $B_z^{\mathrm{IMF}}$ (in GSM), and Dst as a proxy for ring current intensity (Tsyganenko, 1995). Dipole tilt $\psi$ is computed from time and Earth orientation (Russell, 1971; Hapgood, 1992) and enters the geometry of several basis fields (Tsyganenko, 1995; Tsyganenko, 2002).
+T96 uses a small set of driving parameters: $P_{\mathrm{dyn}}$, $B_y^{\mathrm{IMF}}$, $B_z^{\mathrm{IMF}}$, and $\mathrm{Dst}$, plus the dipole tilt $\psi$ computed from time and Earth’s dipole orientation (Russell, 1971; Hapgood, 1992). This section describes how these parameters enter the model at a structural level.
 
-### 6.1 Input vector and amplitude mapping
+### 6.1 Input vector and amplitude functions
 
 Define the input vector:
 $$
 \mathbf{p}=(P_{\mathrm{dyn}},B_y^{\mathrm{IMF}},B_z^{\mathrm{IMF}},\mathrm{Dst},\psi).
-\tag{18}
+\tag{13}
 $$
-**Source:** Tsyganenko (1995), list of driving parameters; Tsyganenko (2002), model input conventions.
+**Source:** Tsyganenko (1995), T96 input parameter set; Tsyganenko (2002), summary of T96 drivers; Russell (1971) and Hapgood (1992) for $\psi$ definition in GSM.
 
-The model maps $\mathbf{p}$ to a set of amplitudes $\{a_k\}$:
+Then the model is:
 $$
-\mathbf{a}(\mathbf{p})=\left(a_1(\mathbf{p}),\dots,a_K(\mathbf{p})\right),
-\tag{19}
+\mathbf{B}_{\mathrm{T96}}(\mathbf{r};\mathbf{p})
+=
+\sum_{k=1}^{K} a_k(\mathbf{p})\,\mathbf{f}_k(\mathbf{r};\psi).
+\tag{14}
 $$
-**Source:** Tsyganenko (1995), parameter-dependent amplitudes; Tsyganenko (2002), model structure.
+**Source:** Tsyganenko (1995), linear combination of basis fields with parameter-dependent amplitudes.
 
-and then evaluates the field via Eq. (3). In code, this separation is typically implemented as:
-1. compute amplitudes from inputs,
-2. evaluate basis fields at positions,
-3. sum weighted contributions.
+Equation (14) makes explicit the separation between:
+- **geometry** (basis fields $\mathbf{f}_k$ depending on $\mathbf{r}$ and $\psi$),
+- **driving** (amplitudes $a_k$ depending on solar wind and geomagnetic indices).
 
-This separation is also advantageous for GPU evaluation because amplitudes are scalars (or small vectors) while basis fields are evaluated over large arrays of positions.
+### 6.2 Dynamic pressure $P_{\mathrm{dyn}}$ and magnetopause scaling
 
-### 6.2 Dynamic pressure scaling and magnetopause compression
+Solar wind dynamic pressure controls magnetopause compression/expansion and therefore the overall scale of the confined magnetosphere (Tsyganenko, 1995; Shue et al., 1998). In T96, $P_{\mathrm{dyn}}$ enters in two coupled ways:
+1. Through the magnetopause shape parameters (e.g., $r_0$ in Shue et al. (1998); see Section 7).
+2. Through amplitude scalings $a_k(\mathbf{p})$ that represent pressure-dependent intensification of current systems and shielding (Tsyganenko, 1995).
 
-Solar wind dynamic pressure controls the size of the magnetosphere and the strength of magnetopause currents. In T96, $P_{\mathrm{dyn}}$ enters both:
-- the magnetopause boundary (via $r_0$ and $\alpha$ in Shue et al., 1998; see Section 7),
-- amplitude scalings and/or spatial scale lengths of basis fields (Tsyganenko, 1995).
-
-A generic pressure scaling used in magnetospheric modeling is a power-law dependence of a length scale $L$ on $P_{\mathrm{dyn}}$:
+A generic scaling relation used in magnetopause models is a power-law dependence of standoff distance on pressure:
 $$
-L(P_{\mathrm{dyn}})=L_0\left(\frac{P_{\mathrm{dyn}}}{P_0}\right)^{-\gamma},
-\tag{20}
+r_0 \propto P_{\mathrm{dyn}}^{-1/6},
+\tag{15}
 $$
-**Source:** Shue et al. (1998), pressure dependence of magnetopause standoff distance; Tsyganenko (1995), pressure dependence in confinement and scaling. (Do not assume $\gamma$ or $P_0$ numerically here; use Shue et al. (1998) and the T96 Fortran source.)
+**Source:** Shue et al. (1998), pressure dependence of magnetopause standoff distance (see Shue et al., 1998, Eq. for $r_0(P_{\mathrm{dyn}},B_z)$; Eq. (15) here is the conceptual scaling; the exact fitted expression is given in Shue et al. (1998) and must be used in implementation).
 
-Equation (20) is presented here as a structural motif: T96 and Shue et al. (1998) both encode the physical fact that increased $P_{\mathrm{dyn}}$ compresses the magnetosphere (smaller length scales, stronger shielding). The exact exponents and reference values are model-specific and must be taken from the cited sources.
+**Hard constraint (no guessed coefficients).** The proportionality constant and the exact exponent and functional dependence used in Shue et al. (1998) must be taken from Shue et al. (1998), Eq. (??) and/or Table (see Shue et al., 1998, JGR 103(A8):17691), not from memory. The implementation should follow the published fit exactly.
 
-### 6.3 IMF dependence: $B_y$ and $B_z$ coupling
+### 6.3 IMF $B_y^{\mathrm{IMF}}$ and $B_z^{\mathrm{IMF}}$
 
-IMF $B_y^{\mathrm{IMF}}$ introduces a dawn–dusk asymmetry in the magnetosphere, while IMF $B_z^{\mathrm{IMF}}$ controls dayside reconnection and tail loading/unloading. T96 includes explicit dependence on both components (Tsyganenko, 1995). In the amplitude mapping, this appears as:
-- $B_y^{\mathrm{IMF}}$ controlling the interconnection field and FAC asymmetries,
-- $B_z^{\mathrm{IMF}}$ controlling the interconnection field strength and possibly tail/FAC amplitudes.
+IMF components in GSM drive asymmetries and coupling-related fields (Tsyganenko, 1995; Tsyganenko, 2002). In T96:
+- $B_y^{\mathrm{IMF}}$ primarily drives dawn–dusk asymmetry and twisting (through interconnection and FAC terms).
+- $B_z^{\mathrm{IMF}}$ primarily controls dayside reconnection coupling and magnetopause erosion/expansion (also through interconnection and FAC terms, and through magnetopause shape in Shue et al. (1998)).
 
-A common structural feature in empirical models is a piecewise or saturating dependence on $B_z^{\mathrm{IMF}}$ to represent nonlinear coupling (Tsyganenko, 1995; Tsyganenko, 2002). Because the exact functional form is part of the T96 definition, it must be taken from the Fortran source and/or the explicit equations in Tsyganenko (1995).
-
-### 6.4 Dst dependence: ring current intensity proxy
-
-Dst is used as a proxy for the strength of the ring current and associated global depression of the field. In T96, Dst enters primarily through the ring current amplitudes (Tsyganenko, 1995). In abstract form:
+Structurally, this is represented by amplitude functions:
 $$
-a_{\mathrm{SRC}}(\mathbf{p})\approx \mathcal{A}_{\mathrm{SRC}}(\mathrm{Dst})\quad\text{and}\quad
-a_{\mathrm{PRC}}(\mathbf{p})\approx \mathcal{A}_{\mathrm{PRC}}(\mathrm{Dst}),
-\tag{21}
+a_k(\mathbf{p}) = \mathcal{A}_k\!\left(P_{\mathrm{dyn}},B_y^{\mathrm{IMF}},B_z^{\mathrm{IMF}},\mathrm{Dst}\right),
+\tag{16}
 $$
-**Source:** Tsyganenko (1995), Dst-driven ring current parameterization; Tsyganenko (2002), ring current usage.
+with $\psi$ entering the basis fields $\mathbf{f}_k(\mathbf{r};\psi)$.
 
-Equation (21) is intentionally approximate: T96 may include additional dependence on $P_{\mathrm{dyn}}$ and IMF in these amplitudes. The exact mapping is defined in the Fortran source.
+**Source:** Tsyganenko (1995), parameter dependence of T96 amplitudes; Tsyganenko (2002), summary of IMF dependence.
+
+**Hard constraint (no guessed functional forms).** The explicit forms of $\mathcal{A}_k$ (including any saturation, piecewise behavior, or nonlinear combinations) are defined in Tsyganenko (1995) and in the Fortran code. This document does not reproduce them numerically; see the Fortran source at Tsyganenko modeling page.
+
+### 6.4 Dst index and ring current intensity
+
+Dst is used as a proxy for the symmetric ring current strength and related inner-magnetosphere currents (Tsyganenko, 1995; Tsyganenko, 2002). In T96, Dst enters primarily through the ring current amplitudes (Eq. (7)) and may also influence tail and shielding parameters (Tsyganenko, 1995).
+
+A conceptual linear dependence is often used in empirical models:
+$$
+A_{\mathrm{SRC}} \sim c_0 + c_1\,\mathrm{Dst},
+\tag{17}
+$$
+**Source:** Tsyganenko (1995), Dst-driven ring current scaling (exact coefficients and any nonlinearities are given in Tsyganenko (1995) and Fortran source; Eq. (17) is a conceptual form only).
+
+**Hard constraint.** Do not implement Eq. (17) as written; it is not the published T96 formula. Use the exact expressions from Tsyganenko (1995) and the Fortran code.
+
+### 6.5 Dipole tilt $\psi$ and seasonal/diurnal geometry
+
+Dipole tilt $\psi$ is computed from time and Earth’s dipole orientation in the Sun–Earth geometry (Russell, 1971; Hapgood, 1992). In T96, $\psi$ affects:
+- tail current sheet warping (Eq. (9)),
+- FAC geometry,
+- shielding field geometry.
+
+In the basis-field representation, this is captured by the explicit dependence $\mathbf{f}_k(\mathbf{r};\psi)$ in Eq. (14).
+
+**Source:** Tsyganenko (1995), tilt dependence in T96; Tsyganenko (1989), tilt-driven tail warping; Russell (1971) and Hapgood (1992) for coordinate/tilt definitions.
 
 ---
 
 ## 7. Shue et al. (1998) magnetopause model (boundary surface)
 
-T96 is “confined within a realistic magnetopause” (Tsyganenko, 1995). In modern usage, the Shue et al. (1998) magnetopause model is widely used as a practical boundary surface for:
-- visualization of the magnetopause,
-- determining whether a point is inside/outside the magnetosphere,
-- selecting boundary points for shielding logic in some pipelines.
+T96 is “confined within a realistic magnetopause” (Tsyganenko, 1995). In modern usage, the magnetopause surface is often represented by the Shue et al. (1998) empirical model, which provides a simple analytic form for the magnetopause radius as a function of solar zenith angle $\theta$ and solar wind conditions (Shue et al., 1998). This section documents the Shue model because it is used in this repository for boundary logic and visualization, and because it is commonly paired with T96 in analysis pipelines (Tsyganenko, 2002).
 
-This section documents the Shue et al. (1998) surface in a form suitable for implementation.
+### 7.1 Magnetopause surface in spherical form
 
-### 7.1 Magnetopause radius as a function of solar zenith angle
-
-Shue et al. (1998) parameterize the magnetopause as an axisymmetric surface about the Sun–Earth line, with radial distance from Earth center given by:
+Shue et al. (1998) represent the magnetopause as:
 $$
-R_{\mathrm{mp}}(\theta)=r_0\left(\frac{2}{1+\cos\theta}\right)^{\alpha},
+R_{\mathrm{mp}}(\theta) = r_0 \left(\frac{2}{1+\cos\theta}\right)^{\alpha},
+\tag{18}
+$$
+where:
+- $\theta=\arccos(x/r)$ is the solar zenith angle in GSM,
+- $r_0$ is the subsolar standoff distance,
+- $\alpha$ is a flaring parameter controlling tail shape.
+
+**Source:** Shue et al. (1998), Eq. (1) (magnetopause functional form).
+
+Equation (18) defines the surface $S$ by the condition $r=R_{\mathrm{mp}}(\theta)$, i.e.,
+$$
+F(\mathbf{r}) = r - R_{\mathrm{mp}}(\theta) = 0.
+\tag{19}
+$$
+**Source:** Shue et al. (1998), surface definition implied by Eq. (1); standard implicit-surface representation.
+
+### 7.2 Parameterization of $r_0$ and $\alpha$ by $P_{\mathrm{dyn}}$ and $B_z^{\mathrm{IMF}}$
+
+Shue et al. (1998) provide fitted expressions for $r_0(P_{\mathrm{dyn}},B_z)$ and $\alpha(P_{\mathrm{dyn}},B_z)$ (Shue et al., 1998). These expressions are central to correct boundary placement.
+
+**Hard constraint (no guessed coefficients).** The exact formulas and coefficients for $r_0$ and $\alpha$ must be taken from Shue et al. (1998), Eq. (2)–(4) (or the relevant equation numbers in the paper), and cross-checked against the Fortran/GEOPACK implementations where available. This document does not reproduce the numeric coefficients.
+
+To make the dependency explicit without guessing numbers, we write:
+$$
+r_0 = \mathcal{R}_0\!\left(P_{\mathrm{dyn}},B_z^{\mathrm{IMF}}\right),
+\qquad
+\alpha = \mathcal{A}\!\left(P_{\mathrm{dyn}},B_z^{\mathrm{IMF}}\right),
+\tag{20}
+$$
+**Source:** Shue et al. (1998), fitted parameterization of $r_0$ and $\alpha$.
+
+### 7.3 Surface normal for boundary conditions and inside/outside tests
+
+For an implicit surface $F(\mathbf{r})=0$, the (unnormalized) normal vector is $\nabla F$. Using Eq. (19),
+$$
+\nabla F(\mathbf{r}) = \nabla r - \frac{dR_{\mathrm{mp}}}{d\theta}\,\nabla \theta.
+\tag{21}
+$$
+**Source:** Shue et al. (1998), magnetopause defined by $r=R(\theta)$; standard differential geometry of implicit surfaces.
+
+The unit normal is:
+$$
+\hat{\mathbf{n}}(\mathbf{r}) = \frac{\nabla F(\mathbf{r})}{\|\nabla F(\mathbf{r})\|}.
 \tag{22}
 $$
-**Source:** Shue et al. (1998), Eq. (1) (magnetopause shape model).
+**Source:** Standard implicit-surface normal definition; used conceptually in Tsyganenko (1995) shielding discussion.
 
-In Eq. (22):
-- $\theta$ is the solar zenith angle measured from the +$x$ GSM axis (Sunward direction),
-- $r_0$ is the subsolar standoff distance,
-- $\alpha$ controls tail flaring.
-
-Shue et al. (1998) provide empirical formulas for $r_0$ and $\alpha$ as functions of $P_{\mathrm{dyn}}$ and IMF $B_z$ (in GSM). **This document does not reproduce those coefficients**; use Shue et al. (1998) (equations and tables) or a vetted implementation.
-
-### 7.2 Subsolar standoff distance and flaring parameter dependence
-
-Shue et al. (1998) specify $r_0=r_0(P_{\mathrm{dyn}},B_z^{\mathrm{IMF}})$ and $\alpha=\alpha(P_{\mathrm{dyn}},B_z^{\mathrm{IMF}})$ (Shue et al., 1998). In abstract form:
+**Implementation note.** Many applications only require an inside/outside test:
 $$
-r_0 = \mathcal{R}(P_{\mathrm{dyn}},B_z^{\mathrm{IMF}}),
-\qquad
-\alpha = \mathcal{F}(P_{\mathrm{dyn}},B_z^{\mathrm{IMF}}).
+\text{inside magnetopause} \iff r \le R_{\mathrm{mp}}(\theta),
 \tag{23}
 $$
-**Source:** Shue et al. (1998), Eq. set for $r_0$ and $\alpha$ (see Shue et al., 1998 for exact equation numbers and coefficients).
+**Source:** Shue et al. (1998), surface definition; standard usage.
 
-> **Coefficient policy.** The numeric coefficients in $\mathcal{R}$ and $\mathcal{F}$ must be taken directly from Shue et al. (1998) (JGR 103(A8):17691) and cross-checked against the Fortran/IDL implementations commonly distributed in the community. Do not guess or retype from memory.
-
-### 7.3 Implicit surface function and inside/outside test
-
-For a point $\mathbf{r}$, define $\theta=\arccos(x/r)$ and compute $R_{\mathrm{mp}}(\theta)$ from Eq. (22). Then the point is inside the magnetopause if:
-$$
-r \le R_{\mathrm{mp}}(\theta),
-\tag{24}
-$$
-**Source:** Shue et al. (1998), geometric interpretation of the surface; standard usage in magnetospheric modeling.
-
-Equivalently, define an implicit function:
-$$
-F(\mathbf{r}) = r - R_{\mathrm{mp}}(\theta),
-\tag{25}
-$$
-**Source:** Shue et al. (1998), surface definition; implicit-surface construction is standard.
-
-Then $F(\mathbf{r})\le 0$ indicates inside, and $F(\mathbf{r})>0$ indicates outside.
-
-### 7.4 Surface normal (for boundary conditions and diagnostics)
-
-If one needs the outward unit normal $\hat{\mathbf{n}}$ for boundary-condition diagnostics (e.g., evaluating $\mathbf{B}\cdot\hat{\mathbf{n}}$), one can compute:
-$$
-\hat{\mathbf{n}}(\mathbf{r})=\frac{\nabla F(\mathbf{r})}{\|\nabla F(\mathbf{r})\|},\qquad \mathbf{r}\in S,
-\tag{26}
-$$
-**Source:** Standard implicit-surface geometry; used in the context of magnetopause boundary conditions in Tsyganenko (1995).
-
-Here $F$ is defined by Eq. (25). The explicit expression for $\nabla F$ requires derivatives of $R_{\mathrm{mp}}(\theta)$ with respect to $\theta$ and derivatives of $\theta$ with respect to $(x,y,z)$. Because this is implementation-sensitive and easy to get wrong, many pipelines avoid explicit normals unless needed. If implemented, it should be validated numerically by finite differences on Eq. (25).
+For shielding boundary conditions, the full normal may be needed; however, T96 shielding is implemented internally via pre-defined shielding fields rather than by explicitly enforcing Eq. (4) at runtime (Tsyganenko, 1995; Fortran source).
 
 ---
 
-## 8. Limitations and comparison to T89 and TS04/TS05 families
+## 8. Limitations and comparison to T89 and TS04/TS05-class models
 
 ### 8.1 Validity domain and empirical nature
 
-T96 is an empirical model fit to spacecraft data over a finite range of solar wind and geomagnetic conditions (Tsyganenko, 1995; Tsyganenko, 2002). Therefore:
-- Extrapolation beyond the fit domain (extreme storms, unusual IMF orientations, very high $P_{\mathrm{dyn}}$) may produce unphysical fields.
-- The model is quasi-static: it maps instantaneous (or time-averaged) inputs to a static field configuration and does not represent time-dependent dynamics such as substorm onset, reconnection transients, or wave activity (Tsyganenko, 2002).
+T96 is an empirical model fit to spacecraft magnetometer data under a range of solar wind and geomagnetic conditions (Tsyganenko, 1995). As such:
+- It is not a self-consistent solution of Maxwell + MHD equations.
+- It represents an average response conditioned on input parameters, not event-specific dynamics.
+- It is most reliable within the parameter ranges used in the fit (see Tsyganenko (1995) for dataset and range; Tsyganenko (2002) for broader context).
 
-These limitations matter for GPU-accelerated visualization because high throughput can encourage use outside the model’s intended domain; users should interpret results accordingly.
+**Source:** Tsyganenko (1995), empirical fitting methodology and confinement concept; Tsyganenko (2002), review of empirical model limitations.
 
-### 8.2 Comparison to T89 (Tsyganenko, 1989)
+### 8.2 Magnetopause model coupling and boundary sensitivity
 
-T89 (Tsyganenko, 1989) is an earlier empirical model that parameterizes the field primarily by geomagnetic activity (often via $K_p$) and includes a warped tail current sheet. Compared to T89, T96:
-- introduces explicit solar wind dynamic pressure dependence and IMF dependence (Tsyganenko, 1995),
-- includes a more explicit magnetopause confinement/shielding concept (Tsyganenko, 1995),
-- uses Dst as a key driver for ring current intensity (Tsyganenko, 1995).
+Using Shue et al. (1998) for the magnetopause introduces sensitivity to:
+- the accuracy of $P_{\mathrm{dyn}}$ and IMF $B_z$ inputs,
+- the applicability of the Shue fit to extreme conditions,
+- coordinate consistency (GSM vs other frames).
 
-Thus, T96 is generally preferred when solar wind inputs are available and when magnetopause compression effects are important.
+**Source:** Shue et al. (1998), empirical magnetopause fit; Hapgood (1992) and Russell (1971) for coordinate definitions; Tsyganenko (2002) for model coupling context.
 
-### 8.3 Comparison to Tsyganenko (2002) and storm-time models (TS04/TS05)
+### 8.3 Comparison to T89 (Tsyganenko, 1989)
 
-Tsyganenko (2002) describes later model developments (e.g., T01/T02 family) that incorporate additional physics and improved parameterizations, including more sophisticated treatment of IMF coupling and current systems. The storm-time models TS04/TS05 (Tsyganenko & Sitnov, 2005) further incorporate time history and dynamic evolution during storms.
+T89 (Tsyganenko, 1989) is an earlier model that parameterizes the external field primarily by Kp and includes a warped tail current sheet. Compared to T89:
+- T96 uses solar wind dynamic pressure and IMF components explicitly (Tsyganenko, 1995).
+- T96 includes a more explicit magnetopause confinement/shielding concept (Tsyganenko, 1995).
+- T89 is simpler and sometimes used when only Kp is available, but it lacks the explicit $P_{\mathrm{dyn}}$, $B_y$, $B_z$ dependence central to T96 (Tsyganenko, 1989; Tsyganenko, 2002).
 
-Relative to these later models, T96:
-- uses a smaller set of instantaneous inputs and does not incorporate explicit time history (Tsyganenko, 2002; Tsyganenko & Sitnov, 2005),
-- has fewer degrees of freedom and may underrepresent complex storm-time current systems,
-- remains computationally efficient and robust for real-time applications.
+**Source:** Tsyganenko (1989), T89 formulation; Tsyganenko (1995), T96 improvements; Tsyganenko (2002), comparative discussion.
 
-For this repository, T96 is a baseline external model suitable for GPU acceleration and interactive visualization; TS04/TS05 may be added for storm-time realism at the cost of more complex input handling and validation.
+### 8.4 Comparison to TS04/TS05 (Tsyganenko & Sitnov, 2005; Tsyganenko, 2002)
 
----
+Later Tsyganenko models (e.g., TS04/TS05) incorporate time history and storm-time dynamics more explicitly, including separate current systems and parameterizations driven by solar wind coupling functions and time-integrated inputs (Tsyganenko & Sitnov, 2005; Tsyganenko, 2002). Relative to T96:
+- TS04/TS05 are designed to capture storm-time evolution and partial ring current dynamics more realistically (Tsyganenko & Sitnov, 2005).
+- T96 is computationally simpler and uses instantaneous inputs, making it attractive for real-time visualization and GPU batch evaluation (Tsyganenko, 1995; Tsyganenko, 2002).
+- For strong storms, T96 may underrepresent extreme tail stretching or FAC intensification compared to TS04/TS05 (Tsyganenko & Sitnov, 2005; Tsyganenko, 2002).
 
-## 9. Implementation notes (GPU-oriented, without inventing APIs)
-
-### 9.1 Separation of amplitude computation and basis evaluation
-
-Equation (3) suggests a two-stage evaluation:
-1. compute amplitudes $\mathbf{a}(\mathbf{p})$ from inputs,
-2. evaluate basis fields $\mathbf{f}_k(\mathbf{r};\psi)$ for all positions,
-3. sum $\sum_k a_k \mathbf{f}_k$.
-
-This is well-suited to GPU execution because step (2) is embarrassingly parallel over positions, and step (3) is a vectorized weighted sum. The authoritative basis-field definitions are in the Fortran source; a faithful GPU port should match those formulas exactly.
-
-### 9.2 Shielding and boundary handling
-
-Because shielding is integral to T96 (Tsyganenko, 1995), a correct implementation must reproduce the shielding procedure used in the Fortran code. A common pitfall is to implement only the “source” fields and omit shielding, which can yield large unphysical normal components at the magnetopause and incorrect dayside fields (Tsyganenko, 1995; Tsyganenko, 2002).
-
-A practical validation diagnostic is to evaluate $\mathbf{B}\cdot\hat{\mathbf{n}}$ on the Shue et al. (1998) surface and verify it is small compared to $|\mathbf{B}|$ over a representative set of boundary points (see Section 10).
+**Source:** Tsyganenko (2002), review of model evolution; Tsyganenko & Sitnov (2005), storm-time model design.
 
 ---
 
-## 10. Validation (how to verify correctness)
+## 9. Implementation notes (GPU-oriented, without inventing coefficients)
 
-This section describes validation strategies consistent with repository policy: do not fabricate coefficients or reference values; instead, compare against authoritative implementations.
+### 9.1 Separation of “scalar amplitudes” and “spatial basis fields”
 
-### 10.1 Reference implementation comparison (primary)
+Equation (14) suggests a two-stage evaluation:
+1. Compute amplitudes $a_k(\mathbf{p})$ from the current solar wind / geomagnetic inputs.
+2. Evaluate basis fields $\mathbf{f}_k(\mathbf{r};\psi)$ for all positions $\mathbf{r}$ in a batch and form the weighted sum.
 
-**Goal.** Confirm that the repository’s T96 evaluator reproduces the canonical Fortran output.
+This is well-suited to PyTorch/ROCm: amplitudes are small CPU-side scalars, while basis evaluation is vectorized over large tensors.
 
-**Method.**
-1. Obtain the official Fortran source from https://geo.phys.spbu.ru/~tsyganenko/modeling.html (Tsyganenko modeling page).
-2. Build a small driver that evaluates T96 at a set of GSM points for fixed inputs $(P_{\mathrm{dyn}},B_y^{\mathrm{IMF}},B_z^{\mathrm{IMF}},\mathrm{Dst},\psi)$.
-3. Evaluate the repository implementation at the same points and compare component-wise differences.
+**Source:** Tsyganenko (1995), linear basis-field structure; project GPU strategy in [`project_spec.md`](../../project_spec.md).
 
-**Acceptance criterion.** Differences should be within floating-point and implementation tolerances (typically $\ll 1$ nT for well-conditioned points), but the exact tolerance should be set after inspecting numerical conditioning and matching coordinate conventions (Tsyganenko, 1995; Tsyganenko, 2002).
+### 9.2 Coefficient provenance and reproducibility
 
-### 10.2 Magnetopause boundary condition diagnostic (secondary)
+For scientific reproducibility, the implementation must:
+- record the exact Fortran source version used (file names, revision date if present),
+- avoid retyping coefficient arrays,
+- include a downloader or vendored copy of the Fortran source under appropriate licensing (repository policy decision; see `project_spec.md`).
 
-**Goal.** Verify shielding behavior qualitatively/quantitatively.
+**Source:** Tsyganenko modeling page (authoritative code distribution); repository scientific data rule in `AGENT.md`.
 
-**Method.**
-1. Sample points $\mathbf{r}_i$ on the Shue et al. (1998) magnetopause surface (Eq. (22)).
-2. Compute an approximate outward normal $\hat{\mathbf{n}}(\mathbf{r}_i)$ using Eq. (26) (or a numerical normal from finite differences of Eq. (25)).
-3. Evaluate $\eta_i = \dfrac{|\mathbf{B}(\mathbf{r}_i)\cdot\hat{\mathbf{n}}(\mathbf{r}_i)|}{\|\mathbf{B}(\mathbf{r}_i)\|}$.
+### 9.3 Coordinate transforms and tilt angle
 
-**Expected behavior.** $\eta_i$ should be small across most of the surface if shielding is implemented correctly (Tsyganenko, 1995). The acceptable threshold depends on the exact shielding method and on whether the Shue surface matches the boundary used internally by T96; interpret this as a diagnostic rather than a strict pass/fail unless the same boundary is used.
+T96 requires GSM coordinates and dipole tilt $\psi$ consistent with GEOPACK conventions (Hapgood, 1992; Russell, 1971; Tsyganenko, 2002). The repository’s coordinate transform module should be validated independently (see verification docs in `docs/verification/`).
 
-### 10.3 Cross-check with field-line topology
+**Cross-reference:** [IGRF Theory](./igrf.md) (internal field computed in GEO then rotated); [Field Line Tracing](./field_line_tracing.md) (uses GSM field evaluator).
 
-Use the field-line tracer described in [Field Line Tracing](./field_line_tracing.md) to trace lines from dayside and nightside seed points and verify qualitative topology:
-- dayside closed field lines inside the magnetopause,
-- tail stretching and lobe structure on the nightside,
-- IMF $B_z<0$ producing more open topology than $B_z>0$ (qualitative).
+---
 
-This is not a substitute for numeric verification but can catch gross sign and coordinate errors (Russell, 1971; Hapgood, 1992; Tsyganenko, 2002).
+## 10. Validation
+
+This theory document is validated in the repository by:
+1. **Numerical regression tests** comparing the Python/CUDA/PyTorch implementation against the authoritative Fortran T96 outputs at a small set of test points and parameter sets (to be documented in [Verification](../verification/t96_verification.md) (forthcoming)).
+2. **Cross-model sanity checks**: qualitative topology (dayside compression with increasing $P_{\mathrm{dyn}}$, tail stretching with negative $B_z$) compared across T89/T96/TS04 where available (Tsyganenko, 1989; Tsyganenko, 1995; Tsyganenko & Sitnov, 2005).
+3. **Boundary consistency checks**: ensure that the magnetopause surface from Shue et al. (1998) behaves correctly with $P_{\mathrm{dyn}}$ and $B_z$ and that “inside/outside” logic is consistent with Eq. (23) (Shue et al., 1998).
+
+**How to verify (practical).**
+- Download the Fortran T96 source from https://geo.phys.spbu.ru/~tsyganenko/modeling.html and compile a reference executable that evaluates $\mathbf{B}_{\mathrm{T96}}$ at specified points.
+- Run the repository’s verification script (to be provided in `docs/verification/t96_verification.md`) to compare outputs in nT at identical GSM positions and identical inputs $(P_{\mathrm{dyn}},B_y,B_z,\mathrm{Dst},\psi)$.
+
+**Source:** Tsyganenko (1995), authoritative model definition; Shue et al. (1998), magnetopause surface; repository verification policy in `AGENT.md`.
 
 ---
 
 ## 11. Bibliography
 
-- **Alken, P., Thébault, E., Beggan, C. D., Amit, H., Aubert, J., Baerenzung, J., Bondar, T., Brown, W., Califf, S., Chambodut, A., Chulliat, A., Cox, G. A., Finlay, C. C., Fournier, A., Gillet, N., Grayver, A., Hammer, M. D., Holschneider, M., Huder, L., … Zvereva, T. (2021).** International Geomagnetic Reference Field: the thirteenth generation. *Earth, Planets and Space*, 73, 49. https://doi.org/10.1186/s40623-020-01288-x
+- **Alken, P., et al. (2021).** International Geomagnetic Reference Field: the thirteenth generation. *Earth, Planets and Space*, 73, 49. (IGRF internal field background used in Eq. (1); see [IGRF Theory](./igrf.md).)
 
-- **Hapgood, M. A. (1992).** Space physics coordinate transformations: A user guide. *Planetary and Space Science*, 40(5), 711–717. https://doi.org/10.1016/0032-0633(92)90012-D
+- **Hapgood, M. A. (1992).** Space physics coordinate transformations: A user guide. *Planetary and Space Science*, 40(5), 711–717. (GSM definition and time-dependent transforms; used for $\psi$ and frame policy.)
 
-- **Russell, C. T. (1971).** Geophysical coordinate transformations. *Cosmic Electrodynamics*, 2, 184–196.
+- **Russell, C. T. (1971).** Geophysical coordinate transformations. *Cosmic Electrodynamics*, 2, 184–196. (GSM definition and dipole tilt geometry.)
 
-- **Shue, J.-H., Chao, J. K., Fu, H. C., Russell, C. T., Song, P., Khurana, K. K., & Singer, H. J. (1998).** Magnetopause location under extreme solar wind conditions. *Journal of Geophysical Research: Space Physics*, 103(A8), 17691–17700. https://doi.org/10.1029/98JA01103
+- **Shue, J.-H., Chao, J. K., Fu, H. C., Russell, C. T., Song, P., Khurana, K. K., & Singer, H. J. (1998).** Magnetopause location under extreme solar wind conditions. *Journal of Geophysical Research: Space Physics*, 103(A8), 17691–17700. (Magnetopause surface Eq. (18) and parameterization Eq. (20).)
 
-- **Tsyganenko, N. A. (1989).** A magnetospheric magnetic field model with a warped tail current sheet. *Planetary and Space Science*, 37(1), 5–20. https://doi.org/10.1016/0032-0633(89)90066-4
+- **Tsyganenko, N. A. (1989).** A magnetospheric magnetic field model with a warped tail current sheet. *Planetary and Space Science*, 37(1), 5–20. (Tail warping concept referenced in Eq. (9).)
 
-- **Tsyganenko, N. A. (1995).** Modeling the Earth's magnetospheric magnetic field confined within a realistic magnetopause. *Journal of Geophysical Research: Space Physics*, 100(A4), 5599–5612. https://doi.org/10.1029/94JA03193
+- **Tsyganenko, N. A. (1995).** Modeling the Earth's magnetospheric magnetic field confined within a realistic magnetopause. *Journal of Geophysical Research: Space Physics*, 100(A4), 5599–5612. (Primary T96 model reference; basis-field superposition Eq. (3)/(14), module decomposition Eq. (2), shielding concept Eq. (4)–(5), and module structures Eq. (6)–(12).)
 
-- **Tsyganenko, N. A. (2002).** A model of the near magnetosphere with a dawn-dusk asymmetry 1. Mathematical structure. *Journal of Geophysical Research: Space Physics*, 107(A8), 1179. https://doi.org/10.1029/2001JA000219
+- **Tsyganenko, N. A. (2002).** A model of the near magnetosphere with a dawn-dusk asymmetry 1. Mathematical structure. *Journal of Geophysical Research: Space Physics*, 107(A8). (Model-family context and clarifications; used throughout for conceptual structure and comparison.)
 
-- **Tsyganenko, N. A., & Sitnov, M. I. (2005).** Modeling the dynamics of the inner magnetosphere during strong geomagnetic storms. *Journal of Geophysical Research: Space Physics*, 110, A03208. https://doi.org/10.1029/2004JA010798
+- **Tsyganenko, N. A., & Sitnov, M. I. (2005).** Modeling the dynamics of the inner magnetosphere during strong geomagnetic storms. *Journal of Geophysical Research: Space Physics*, 110, A03208. (Comparison to storm-time models in Section 8.4.)
+
+- **Tsyganenko modeling page (Fortran sources).** https://geo.phys.spbu.ru/~tsyganenko/modeling.html (Authoritative coefficients and basis-function definitions for T96; required for implementation and verification.)
 
 ---
 
 ## Related Documents
 
 **This document references:**
-- [Project Specification](../../project_spec.md)
+- [`project_spec.md`](../../project_spec.md)
 - [IGRF Theory](./igrf.md)
 - [Field Line Tracing](./field_line_tracing.md)
 - [Verification](../verification/t96_verification.md) (forthcoming)
+- [T96 Implementation](../impl/t96.md) (forthcoming)
 
 **Documents that depend on this one (current or expected):**
-- `docs/impl/t96_gpu_implementation.md` (forthcoming) — implementation details for `src/tsyganenko/`
-- `docs/verification/t96_verification.md` (forthcoming) — numeric comparison against Fortran reference
-- [Field Line Tracing](./field_line_tracing.md) — uses T96 as a field evaluator backend
+- [Field Line Tracing](./field_line_tracing.md) (uses $\mathbf{B}_{\mathrm{T96}}$ as an input field)
+- `src/tsyganenko/` implementation documentation: [T96 Implementation](../impl/t96.md) (forthcoming)
+- Verification report: [Verification](../verification/t96_verification.md) (forthcoming)
+- Any TS04/TS05 comparison doc: `docs/theory/ts04_models.md` (forthcoming)

@@ -1,16 +1,16 @@
-# Performance Implementation White Paper: Benchmarking and Scaling for GPU-Accelerated Tsyganenko Field Evaluation and Field-Line Tracing
+# Performance and Benchmarking White Paper (Implementation)
 
-**Scope.** This document specifies a research-grade benchmarking methodology and performance model for the repository’s GPU-accelerated magnetospheric magnetic field simulation based on Tsyganenko-class external fields (Tsyganenko, 1989; Tsyganenko, 1995; Tsyganenko & Sitnov, 2005) combined with an internal IGRF field (Alken et al., 2021). The focus is implementation performance: what is timed, expected bottlenecks, scaling laws, CPU↔GPU crossover, GPU memory budget, and an optimization roadmap.
+**Scope.** This document specifies a reproducible benchmarking methodology and a performance model for the GPU-accelerated Tsyganenko-class magnetospheric field simulation implemented in this repository. The focus is on *implementation-facing* performance questions: what is timed, where bottlenecks arise, how runtime scales with problem size, when GPU acceleration should dominate CPU execution, and how to budget GPU memory for typical workloads.
 
-**Audience.** Graduate-level space physics researchers and engineers who need to (i) reproduce performance numbers, (ii) understand scaling with workload size and model complexity, and (iii) interpret bottlenecks in the context of magnetospheric field evaluation and field-line tracing.
+**Audience.** Graduate-level space physics researchers and engineers who need to (i) interpret benchmark results, (ii) design experiments that scale to large ensembles of field lines, and (iii) understand the performance implications of model choices (e.g., IGRF spherical harmonic truncation order, tracer tolerances).
 
-**Coordinate and unit policy.** All physics computations are assumed to use **GSM** coordinates (Russell, 1971; Hapgood, 1992) unless explicitly stated. Positions are in Earth radii ($R_E$), magnetic field is in nanotesla (nT), and angles are in radians internally (degrees may appear only in tables). These conventions match the theory documents in `docs/theory/` (see `docs/theory/igrf.md`, `docs/theory/tsyganenko_models.md`, and `docs/theory/field_line_tracing.md`).
+**Repository context.** High-level system goals and architecture are defined in [`project_spec.md`](../../project_spec.md). The numerical structure of field-line tracing is described in [Field Line Tracing (Theory)](../theory/field_line_tracing.md). The internal field evaluation theory is described in [IGRF Theory](../theory/igrf.md), and the external field structure is described in [Tsyganenko Models (T96) Theory](../theory/tsyganenko_models.md). Verification reports for performance-critical modules are expected in `docs/verification/` (see links below).
 
 **Assumptions (explicit).**
-1. The GPU backend is PyTorch with ROCm/CUDA support, using `float64` tensors for scientific accuracy (repository policy; see `AGENT.md`).
-2. Field-line tracing uses an adaptive RK45 method (Dormand & Prince, 1980) integrating the unit-field direction $\hat{\mathbf{B}}=\mathbf{B}/\|\mathbf{B}\|$ as described in `docs/theory/field_line_tracing.md`.
-3. External field evaluation uses a Tsyganenko model variant (e.g., T96 or TS04) implemented as a sum of current-system modules (Tsyganenko, 1995; Tsyganenko & Sitnov, 2005). The exact module count affects constant factors but not the scaling exponents derived below.
-4. The internal field uses IGRF spherical harmonics truncated at degree/order $N$ (Alken et al., 2021). The order $N$ is a tunable parameter in scaling analysis.
+1. The GPU backend is PyTorch with ROCm/CUDA support, and the CPU backend is NumPy; this follows the repository’s GPU strategy in [`project_spec.md`](../../project_spec.md).
+2. All physics computations use **GSM** as the primary frame (Russell, 1971; Hapgood, 1992), with internal IGRF naturally evaluated in GEO and rotated as needed (Alken et al., 2021; Hapgood, 1992). This matters for performance because coordinate transforms can be a nontrivial fraction of runtime.
+3. Magnetic field vectors are in **nT**, positions in **$R_E$**, and angles are in **radians** internally (project conventions in [`project_spec.md`](../../project_spec.md)).
+4. This document provides *performance models and measurement protocol*; actual timing numbers depend on hardware and must be filled by running `bench/` scripts. Tables may include placeholders marked **[TO BE FILLED]** as permitted by the task request.
 
 ---
 
@@ -20,426 +20,375 @@
 
 | Symbol | Units | Definition |
 |---|---:|---|
-| $\mathbf{r}$ | $R_E$ | Position in GSM Cartesian coordinates |
-| $\mathbf{B}(\mathbf{r})$ | nT | Total magnetic field at $\mathbf{r}$ (internal + external) |
-| $\mathbf{B}_{\mathrm{int}}$ | nT | Internal field (IGRF; Alken et al., 2021) |
-| $\mathbf{B}_{\mathrm{ext}}$ | nT | External field (Tsyganenko family; Tsyganenko, 1989; 1995; 2005) |
-| $N$ | – | IGRF spherical harmonic truncation degree/order (Alken et al., 2021) |
 | $N_{\mathrm{lines}}$ | – | Number of field lines traced in a batch |
-| $N_{\mathrm{steps}}$ | – | Number of accepted integration steps per line (adaptive; varies per line) |
-| $N_{\mathrm{eval}}$ | – | Number of field evaluations per accepted step (RK stages) |
-| $N_{\mathrm{pts}}$ | – | Total number of field evaluation points in a benchmark batch |
-| $t_{\mathrm{field}}$ | s | Wall time for field evaluation kernel(s) |
-| $t_{\mathrm{trace}}$ | s | Wall time for tracing kernel(s) (including field evals) |
+| $N_{\mathrm{steps}}$ | – | Number of accepted integration steps per line (may vary per line for adaptive RK) |
+| $N_{\mathrm{eval}}$ | – | Number of magnetic-field evaluations per accepted step (method-dependent; e.g., RK45 uses multiple stages) |
+| $N_{\mathrm{pts}}$ | – | Number of points at which $\mathbf{B}$ is evaluated in a benchmark (for “field evaluation” microbenchmarks) |
+| $N$ | – | IGRF maximum spherical harmonic degree (Alken et al., 2021) |
+| $M$ | – | IGRF maximum order (typically $M=N$) (Alken et al., 2021) |
+| $\mathbf{r}$ | $R_E$ | Position in GSM Cartesian coordinates unless stated otherwise (Russell, 1971; Hapgood, 1992) |
+| $\mathbf{B}(\mathbf{r})$ | nT | Total magnetic field at $\mathbf{r}$ (internal + external) |
+| $t_{\mathrm{wall}}$ | s | Wall-clock time measured by the benchmark harness |
+| $t_{\mathrm{kernel}}$ | s | Device-side execution time (GPU kernels / GPU ops), excluding host overhead |
 | $t_{\mathrm{H2D}}$ | s | Host-to-device transfer time |
 | $t_{\mathrm{D2H}}$ | s | Device-to-host transfer time |
-| $t_{\mathrm{ser}}$ | s | Serialization/packing time for API/WebSocket output |
-| $M_{\mathrm{VRAM}}$ | bytes | GPU memory footprint for a workload |
-| $\mathrm{dtype}$ | – | Floating-point type (here typically `float64`) |
+| $S_{\mathrm{bytes}}$ | bytes | Total bytes transferred between host and device for a benchmark |
+| $B_{\mathrm{w}}$ | bytes/s | Effective bandwidth (measured) |
+| $F_{\mathrm{peak}}$ | FLOP/s | Peak floating-point throughput (hardware-dependent) |
+| $\epsilon$ | – | Tracer error tolerance parameter(s) (see [Field Line Tracing (Theory)](../theory/field_line_tracing.md)) |
 
-### 1.2 Governing equations (for performance context)
+### 1.2 Timing decomposition (what we measure)
 
-Field-line tracing integrates the unit-field direction (see `docs/theory/field_line_tracing.md`):
-$$
-\frac{d\mathbf{r}}{ds} = \hat{\mathbf{B}}(\mathbf{r}) = \frac{\mathbf{B}(\mathbf{r})}{\|\mathbf{B}(\mathbf{r})\|}.
-\tag{1}
-$$
-**Source:** Tsyganenko (2002), field-line usage in magnetospheric modeling; Dormand & Prince (1980), ODE integration framework (applied to Eq. (1)). (See also `docs/theory/field_line_tracing.md`, Eq. (1).)
+We decompose end-to-end runtime into:
+- **Compute**: field evaluation and tracer integration arithmetic.
+- **Control**: adaptive step-size logic, masking of active lines, termination checks.
+- **Transfers**: CPU↔GPU copies and synchronization.
+- **Serialization**: packing results for API/WebSocket output (if included in a benchmark).
 
-The total field is the sum of internal and external contributions:
-$$
-\mathbf{B}(\mathbf{r}) = \mathbf{B}_{\mathrm{int}}(\mathbf{r}) + \mathbf{B}_{\mathrm{ext}}(\mathbf{r}; \mathbf{p}),
-\tag{2}
-$$
-where $\mathbf{p}$ denotes solar-wind and geomagnetic driving parameters (e.g., $P_{\mathrm{dyn}}$, IMF $B_y$, $B_z$, Dst, tilt $\psi$).  
-**Source:** Tsyganenko (1995), model decomposition; Tsyganenko & Sitnov (2005), storm-time parameterization; Alken et al. (2021), IGRF internal field definition. (See also `docs/theory/tsyganenko_models.md`.)
-
-The IGRF internal field is derived from a spherical harmonic potential truncated at degree $N$ (Alken et al., 2021):
-$$
-V(r,\theta,\phi,t)
-=
-a \sum_{n=1}^{N}
-\left(\frac{a}{r}\right)^{n+1}
-\sum_{m=0}^{n}
-\left[
-g_n^m(t)\cos(m\phi) + h_n^m(t)\sin(m\phi)
-\right]
-\,
-\bar P_n^m(\cos\theta),
-\tag{3}
-$$
-with $\mathbf{B}_{\mathrm{int}}=-\nabla V$.  
-**Source:** Alken et al. (2021), IGRF definition; Winch et al. (2005), spherical harmonic geomagnetic field formulation. (See also `docs/theory/igrf.md`, Eq. (2).)
-
-Equations (1)–(3) are included here because they determine the computational structure: repeated evaluation of $\mathbf{B}(\mathbf{r})$ at many points, and repeated evaluation inside an adaptive integrator.
+This decomposition is used throughout Sections 2–7.
 
 ---
 
 ## 2. Benchmark methodology
 
-### 2.1 What is timed (timing scopes)
+### 2.1 Benchmark types and what is timed
 
-We define three benchmark scopes, each reporting wall-clock time and (when available) GPU kernel time.
+We define three benchmark classes, each with a distinct purpose:
 
-**Scope A — Field evaluation throughput.** Time the evaluation of $\mathbf{B}(\mathbf{r})$ for a batch of $N_{\mathrm{pts}}$ points:
-- Inputs: positions $\mathbf{r}_i$ in GSM, and fixed driving parameters $\mathbf{p}$.
-- Output: $\mathbf{B}(\mathbf{r}_i)$ in nT.
-- Timed region: from immediately before dispatching the compute (including any required device transfers for inputs) to immediately after outputs are available on the host (or on device, depending on the benchmark variant).
+**(A) Field evaluation microbenchmark.** Measures throughput of $\mathbf{B}(\mathbf{r})$ evaluation for a large array of points:
+- Input: $\{\mathbf{r}_i\}_{i=1}^{N_{\mathrm{pts}}}$ in GSM, plus model parameters (solar wind, Dst, tilt).
+- Output: $\{\mathbf{B}(\mathbf{r}_i)\}$ in nT.
+- Timed region: the call that computes $\mathbf{B}$ for all points, optionally including coordinate transforms if the internal field is evaluated in GEO and rotated to GSM (Hapgood, 1992; Alken et al., 2021).
+- Excludes: random point generation and file I/O (coefficients, parameters) unless explicitly stated.
 
-This scope isolates the cost implied by Eq. (2) and, for IGRF, the truncated sum in Eq. (3) (Alken et al., 2021).
+**(B) Tracer benchmark (compute-only).** Measures the field-line tracer integration loop:
+- Input: seed points $\{\mathbf{r}_{0,k}\}_{k=1}^{N_{\mathrm{lines}}}$.
+- Output: polyline samples per line (positions), plus termination flags.
+- Timed region: the integration loop including all field evaluations and termination checks.
+- Excludes: conversion to renderable geometry and network serialization.
 
-**Scope B — Tracing throughput.** Time the tracing of $N_{\mathrm{lines}}$ field lines from seed points:
-- Inputs: seed positions $\mathbf{r}_{0,k}$, termination radii $r_{\min}$ and $r_{\max}$, and integrator tolerances.
-- Output: polyline points per line (variable length) and termination metadata.
-- Timed region: from immediately before the first integration step to after the final polyline arrays are produced.
+**(C) End-to-end “frame” benchmark.** Measures a realistic pipeline segment:
+- Input: seeds + model parameters.
+- Output: packed arrays ready for the web client.
+- Timed region: tracer + any postprocessing + serialization.
+- Includes: device-to-host transfer if the server sends CPU arrays over WebSocket.
 
-This scope measures the repeated application of Eq. (1) via RK45 stages (Dormand & Prince, 1980; see `docs/theory/field_line_tracing.md`).
+These benchmark types correspond to the architecture described in [`project_spec.md`](../../project_spec.md).
 
-**Scope C — End-to-end frame time.** Time a full “frame” as used by the server:
-- Parameter ingest/update (if applicable),
-- Field-line tracing,
-- Packing/serialization for WebSocket streaming,
-- Any device↔host transfers required by the API boundary.
+### 2.2 Warm-up, run counts, and statistical reporting
 
-This scope is the relevant metric for interactive visualization.
+GPU timing is sensitive to one-time costs (kernel compilation, memory allocator initialization, cache warming). Therefore:
 
-### 2.2 Timing definitions and synchronization
+1. **Warm-up runs.** Perform $N_{\mathrm{warm}}$ warm-up iterations that are not recorded:
+   - Recommended: $N_{\mathrm{warm}}=10$ for microbenchmarks and $N_{\mathrm{warm}}=3$ for end-to-end runs.
+   - Rationale: amortize PyTorch graph setup, kernel selection, and memory pool initialization (implementation detail; PyTorch/ROCm behavior).
 
-GPU workloads are asynchronous with respect to the host. Therefore, any wall-clock timing must include explicit synchronization to avoid under-reporting.
+2. **Measured runs.** Perform $N_{\mathrm{run}}$ measured iterations:
+   - Recommended: $N_{\mathrm{run}}=30$ for microbenchmarks and $N_{\mathrm{run}}=10$ for end-to-end runs.
 
-Let $t_0$ be the host time immediately before dispatch and $t_1$ be the host time after synchronization. The measured wall time is:
-$$
-t_{\mathrm{wall}} = t_1 - t_0.
-\tag{4}
-$$
-**Source:** This is a standard definition of wall-clock timing; the need for synchronization follows from GPU execution semantics in PyTorch/ROCm/CUDA (implementation detail, not a physics source). For physics context, see the repeated evaluation structure implied by Eq. (1) (Dormand & Prince, 1980) and Eq. (2) (Tsyganenko, 1995; Alken et al., 2021).
+3. **Statistics.** Report:
+   - median $t_{\mathrm{wall}}$,
+   - interquartile range (IQR),
+   - minimum and maximum,
+   - and (optionally) mean ± standard deviation if distributions are unimodal.
 
-**Implementation note.** In PyTorch, correct timing typically requires `torch.cuda.synchronize()` (or the ROCm equivalent exposed through the same API) immediately before reading $t_1$. This document does not prescribe a specific API call beyond that general requirement because the exact benchmark harness lives in `bench/`.
+4. **Synchronization.** For GPU timing, ensure correct synchronization:
+   - Use a device synchronize before starting and after ending the timed region to avoid measuring asynchronous launch overhead as “compute”.
+   - In PyTorch this typically means `torch.cuda.synchronize()` (or the ROCm equivalent exposed through the same API).
 
-### 2.3 Warm-up, run counts, and statistics
+### 2.3 Timing instrumentation: wall-clock vs device time
 
-GPU kernels often incur one-time overheads (JIT compilation, kernel caching, memory allocator initialization). Benchmarks must separate warm-up from measurement.
+We distinguish:
+- **Wall-clock time** $t_{\mathrm{wall}}$: measured with a high-resolution host timer around the timed region.
+- **Device time** $t_{\mathrm{kernel}}$: measured using GPU events if available.
 
-We define:
-- $N_{\mathrm{warm}}$: number of warm-up runs (not recorded),
-- $N_{\mathrm{runs}}$: number of measured runs.
+For reproducibility, the benchmark output must state which timing mode is used. If only $t_{\mathrm{wall}}$ is available, the benchmark must explicitly state that it includes launch overhead and synchronization.
 
-For each measured run $i$, record $t_i$. Report:
-- median $\tilde t$,
-- mean $\bar t$,
-- standard deviation $\sigma_t$,
-- optionally the 5th/95th percentiles.
+### 2.4 Fixed inputs and determinism
 
-The mean and standard deviation are:
-$$
-\bar t = \frac{1}{N_{\mathrm{runs}}}\sum_{i=1}^{N_{\mathrm{runs}}} t_i,
-\qquad
-\sigma_t = \sqrt{\frac{1}{N_{\mathrm{runs}}-1}\sum_{i=1}^{N_{\mathrm{runs}}}(t_i-\bar t)^2}.
-\tag{5}
-$$
-**Source:** Standard statistical definitions; included to ensure reproducible reporting. The need for repeated runs is motivated by variability in GPU scheduling and host OS jitter.
+To make comparisons meaningful:
+- Use fixed seed points and fixed model parameters across runs.
+- If random sampling is used (e.g., random points for microbenchmarks), fix the RNG seed and report it.
+- Use `float64` consistently (repository policy) to avoid performance comparisons being confounded by dtype changes.
 
-**Recommended defaults.**
-- $N_{\mathrm{warm}}=10$ for GPU benchmarks, $N_{\mathrm{warm}}=3$ for CPU.
-- $N_{\mathrm{runs}}=30$ for stable medians.
+### 2.5 Benchmark environment metadata
 
-### 2.4 Fixed inputs and reproducibility controls
+Each benchmark run must record:
+- GPU model and driver/runtime (ROCm/CUDA version),
+- CPU model,
+- PyTorch version,
+- OS and kernel,
+- dtype (`float64` expected),
+- backend selection (CPU/NumPy vs GPU/PyTorch),
+- and problem size parameters ($N_{\mathrm{pts}}$, $N_{\mathrm{lines}}$, $N_{\mathrm{steps}}$ summary).
 
-To ensure comparability across commits and machines:
-1. Fix the driving parameters $\mathbf{p}$ (e.g., representative $P_{\mathrm{dyn}}$, IMF, Dst, tilt) for a benchmark suite. These parameters are part of the Tsyganenko model definition (Tsyganenko, 1995; Tsyganenko & Sitnov, 2005).
-2. Fix the seed distribution for tracing benchmarks (e.g., a deterministic grid in GSM).
-3. Fix tolerances $(\mathrm{atol},\mathrm{rtol})$ and termination radii $(r_{\min},r_{\max})$ as in the tracer theory (Dormand & Prince, 1980; see `docs/theory/field_line_tracing.md`).
-4. Record software versions (PyTorch, ROCm/CUDA, Python) and GPU model.
+This metadata is essential for interpreting results and for cross-machine comparisons.
 
 ---
 
-## 3. Expected bottlenecks
+## 3. Expected bottlenecks (implementation-level)
+
+This section enumerates bottlenecks that are expected from the mathematical structure of the models and the tracer, and from the CPU↔GPU execution model.
 
 ### 3.1 Field evaluation per point
 
-The dominant cost in both Scope A and Scope B is evaluating $\mathbf{B}(\mathbf{r})$ at many points (Eq. (2)). For tracing, each accepted step requires multiple field evaluations due to RK stages (Dormand & Prince, 1980).
+A single evaluation of $\mathbf{B}(\mathbf{r})$ typically includes:
+1. **Internal field** $\mathbf{B}_{\mathrm{IGRF}}$ (Alken et al., 2021; see [IGRF Theory](../theory/igrf.md)).
+2. **External field** $\mathbf{B}_{\mathrm{ext}}$ from a Tsyganenko model (e.g., T96; Tsyganenko, 1995; see [Tsyganenko Models (T96) Theory](../theory/tsyganenko_models.md)).
+3. **Coordinate transforms** between GEO and GSM (Hapgood, 1992; Russell, 1971) if internal and external fields are evaluated in different frames.
 
-We model the per-point field evaluation cost as:
+For performance, the dominant cost depends on implementation:
+- If IGRF evaluation uses associated Legendre recurrences computed on CPU (as described as a common strategy in [`project_spec.md`](../../project_spec.md)), then **CPU-side sequential recurrence** can become a bottleneck for large $N_{\mathrm{pts}}$ even if the final summation is on GPU.
+- If the external model uses many basis fields and nonlinear scalings (Tsyganenko, 1995), the external evaluation can dominate arithmetic intensity.
+
+**Practical implication.** Microbenchmarks should separately time:
+- internal-only,
+- external-only,
+- and combined internal+external,
+to identify which module dominates.
+
+### 3.2 Trace integration steps (RK45 stage count and adaptivity)
+
+The tracer integrates the field-line ODE described in [Field Line Tracing (Theory)](../theory/field_line_tracing.md), which uses an adaptive RK45 method (Dormand & Prince, 1980; see that theory doc for the numerical method context). For performance modeling we only need the structural fact:
+
+- Each accepted step requires multiple evaluations of $\mathbf{B}$ at intermediate stage points.
+- Adaptive control introduces branching: some lines accept a step, others reject and retry with smaller step size; some lines terminate early.
+
+Therefore, the tracer bottlenecks are:
+1. **Field evaluation throughput** at the active line tips.
+2. **Masking/compaction overhead**: maintaining a set of “active” lines on GPU without excessive scatter/gather.
+3. **Divergence**: different lines taking different numbers of steps due to topology (closed vs open) and local field gradients.
+
+A useful performance proxy is the total number of field evaluations:
 $$
-t_{\mathrm{pt}} \approx t_{\mathrm{int}}(N) + t_{\mathrm{ext}} + t_{\mathrm{misc}},
-\tag{6}
+N_{\mathrm{B}} \equiv \sum_{k=1}^{N_{\mathrm{lines}}} N_{\mathrm{eval},k},
+\tag{1}
 $$
-where:
-- $t_{\mathrm{int}}(N)$ is the internal-field cost (IGRF) as a function of truncation degree $N$ (Alken et al., 2021),
-- $t_{\mathrm{ext}}$ is the external-field cost (Tsyganenko model; Tsyganenko, 1995; Tsyganenko & Sitnov, 2005),
-- $t_{\mathrm{misc}}$ includes coordinate transforms and normalization $\hat{\mathbf{B}}=\mathbf{B}/\|\mathbf{B}\|$ (Eq. (1)).
+where $N_{\mathrm{eval},k}$ is the number of $\mathbf{B}$ evaluations performed for line $k$ (including rejected steps).  
+**Source:** Dormand & Prince (1980), embedded RK methods require multiple RHS evaluations per step; applied to field-line tracing as described in [Field Line Tracing (Theory)](../theory/field_line_tracing.md).
 
-**IGRF-specific note.** The IGRF evaluation involves associated Legendre functions and a double sum over $(n,m)$ (Eq. (3)). Even if some recurrences are computed on CPU (as suggested in `AGENT.md`), the overall arithmetic count scales with the number of coefficients, which is $O(N^2)$ (Alken et al., 2021; see also `docs/theory/igrf.md`).
+Equation (1) is a bookkeeping identity used for performance accounting; it is not a physics equation.
 
-### 3.2 Trace integration steps and adaptivity
+### 3.3 Data transfer and synchronization
 
-For RK45 tracing, each accepted step uses $N_{\mathrm{eval}}$ field evaluations, where $N_{\mathrm{eval}}$ equals the number of RK stages (Dormand & Prince, 1980). The total number of accepted steps $N_{\mathrm{steps}}$ depends on:
-- local curvature of field lines (strong gradients near Earth, current sheets),
-- tolerance settings,
-- termination conditions.
+Even if compute is fast, end-to-end performance can be dominated by:
+- transferring seed points to GPU ($t_{\mathrm{H2D}}$),
+- transferring traced polylines back to CPU ($t_{\mathrm{D2H}}$),
+- and synchronization barriers inserted for timing or for CPU-side postprocessing.
 
-Thus, the trace time per line is approximately:
+If the web server sends results to a browser, the pipeline may require CPU-resident arrays for serialization. In that case, $t_{\mathrm{D2H}}$ is unavoidable unless the serialization path is GPU-aware (not assumed here).
+
+A simple transfer-time model is:
 $$
-t_{\mathrm{line}} \approx N_{\mathrm{steps}}\;N_{\mathrm{eval}}\;t_{\mathrm{pt}} + t_{\mathrm{ctrl}},
-\tag{7}
+t_{\mathrm{Xfer}} \approx \frac{S_{\mathrm{bytes}}}{B_{\mathrm{w}}},
+\tag{2}
 $$
-where $t_{\mathrm{ctrl}}$ accounts for step-size control logic and termination checks (Dormand & Prince, 1980; see `docs/theory/field_line_tracing.md` for acceptance criteria).
-
-**Practical implication.** Even if the external model is “fast,” tracing can be dominated by the multiplicative factor $N_{\mathrm{steps}}N_{\mathrm{eval}}$. Therefore, performance work often yields higher returns by reducing field-evaluation cost and by improving batching/occupancy for the RK stages.
-
-### 3.3 Data transfer and serialization
-
-For interactive visualization, the traced polylines must be transferred to the host and serialized for WebSocket streaming. Let $N_{\mathrm{out}}$ be the total number of output points across all lines (sum of per-line polyline lengths). If each point is stored as 3×`float32` for transmission (common for web rendering), the payload size is:
-$$
-S_{\mathrm{payload}} \approx 3 \, N_{\mathrm{out}} \, 4\ \text{bytes}.
-\tag{8}
-$$
-**Source:** Byte-size arithmetic; included to connect output size to transfer time. The need for polyline output follows from field-line definition Eq. (1) (Tsyganenko, 2002; Dormand & Prince, 1980).
-
-The transfer and serialization time can be modeled as:
-$$
-t_{\mathrm{IO}} \approx t_{\mathrm{D2H}}(S_{\mathrm{payload}}) + t_{\mathrm{ser}}(S_{\mathrm{payload}}),
-\tag{9}
-$$
-where both terms are approximately linear in payload size for large arrays, but may have fixed overheads for small payloads.
-
-**Expected bottleneck regimes.**
-- Small $N_{\mathrm{lines}}$: fixed overheads (kernel launch, Python dispatch, synchronization) dominate.
-- Large $N_{\mathrm{lines}}$ with long traces: compute dominates (Eq. (7)).
-- Very large $N_{\mathrm{out}}$: D2H transfer and serialization dominate (Eq. (9)), especially if output is not chunked.
+where $S_{\mathrm{bytes}}$ is the transferred byte count and $B_{\mathrm{w}}$ is the effective bandwidth.  
+**Source:** Standard bandwidth model; included here as an implementation performance model (no physics source). For context on system architecture and data flow, see [`project_spec.md`](../../project_spec.md).
 
 ---
 
 ## 4. Scaling analysis
 
-This section provides scaling laws to predict runtime as a function of workload parameters. These are not substitutes for measurement; they are used to interpret benchmark results and guide optimization.
+We provide scaling laws that guide benchmark design and help interpret results. These are *expected* scalings; actual scaling depends on kernel fusion, memory layout, and backend.
 
-### 4.1 Scaling with number of field lines and trace points
+### 4.1 Field evaluation scaling with number of points
 
-Let $N_{\mathrm{lines}}$ be the number of lines traced in a batch, and let $\bar N_{\mathrm{steps}}$ be the mean accepted steps per line. The total number of accepted steps is:
+Let $t_{\mathrm{B}}(N_{\mathrm{pts}})$ be the time to evaluate $\mathbf{B}$ at $N_{\mathrm{pts}}$ points in a single batch. A common model is:
 $$
-N_{\mathrm{steps,tot}} = N_{\mathrm{lines}} \, \bar N_{\mathrm{steps}}.
-\tag{10}
+t_{\mathrm{B}}(N_{\mathrm{pts}}) \approx t_0 + \frac{N_{\mathrm{pts}}}{\Theta_{\mathrm{B}}},
+\tag{3}
 $$
-**Source:** Definition; the dependence of steps on adaptivity is described by Dormand & Prince (1980) and applied to field lines in `docs/theory/field_line_tracing.md`.
+where:
+- $t_0$ is a fixed overhead (launch, setup, synchronization),
+- $\Theta_{\mathrm{B}}$ is the steady-state throughput in points/s.
 
-If each accepted step requires $N_{\mathrm{eval}}$ field evaluations, the total number of field evaluations is:
-$$
-N_{\mathrm{pts}} = N_{\mathrm{steps,tot}} \, N_{\mathrm{eval}}.
-\tag{11}
-$$
-**Source:** Dormand & Prince (1980), RK stage structure; see `docs/theory/field_line_tracing.md` stage equations.
+**Source:** Generic throughput model for batched kernels; included as an implementation performance model. For the physics content of $\mathbf{B}$, see [IGRF Theory](../theory/igrf.md) and [Tsyganenko Models (T96) Theory](../theory/tsyganenko_models.md).
 
-Assuming the field evaluation is batched across all active lines per stage (GPU-friendly), the total trace time scales approximately as:
-$$
-t_{\mathrm{trace}} \approx N_{\mathrm{steps,tot}} \, N_{\mathrm{eval}} \, t_{\mathrm{pt}} + t_{\mathrm{overhead}}(N_{\mathrm{lines}}),
-\tag{12}
-$$
-where $t_{\mathrm{overhead}}$ includes kernel launches, masking of terminated lines, and any compaction operations.
+On CPU, $t_0$ is small but $\Theta_{\mathrm{B}}$ is lower; on GPU, $t_0$ can be larger but $\Theta_{\mathrm{B}}$ can be much higher.
 
-**GPU occupancy note.** On GPU, $t_{\mathrm{pt}}$ is not constant for very small batches because the device is under-occupied; thus Eq. (12) is most accurate once $N_{\mathrm{lines}}$ is large enough to saturate the GPU.
+### 4.2 Tracer scaling with number of lines and steps
 
-### 4.2 Scaling with IGRF spherical harmonic order $N$
+Let $t_{\mathrm{trace}}$ be the time to trace $N_{\mathrm{lines}}$ lines. If we assume a batched tracer that evaluates $\mathbf{B}$ for all active lines at once, then a first-order model is:
+$$
+t_{\mathrm{trace}} \approx t_{\mathrm{setup}} + \sum_{n=1}^{N_{\mathrm{iter}}} t_{\mathrm{step}}(N_{\mathrm{active}}^{(n)}),
+\tag{4}
+$$
+where:
+- $N_{\mathrm{iter}}$ is the number of global integration iterations executed by the batched algorithm,
+- $N_{\mathrm{active}}^{(n)}$ is the number of lines still active at iteration $n$,
+- $t_{\mathrm{step}}(\cdot)$ includes the RK stage evaluations and control logic.
 
-The number of Gauss coefficients up to degree $N$ is:
-$$
-N_{\mathrm{coef}} = \sum_{n=1}^{N} (n+1) = \frac{(N+1)(N+2)}{2} - 1.
-\tag{13}
-$$
-**Source:** Counting of $(n,m)$ pairs with $0\le m\le n$; the coefficient structure is defined by the IGRF spherical harmonic expansion (Alken et al., 2021), Eq. (3).
+**Source:** Dormand & Prince (1980) for the multi-stage structure of RK methods; applied to field-line tracing as described in [Field Line Tracing (Theory)](../theory/field_line_tracing.md).
 
-If the internal field evaluation performs $O(1)$ work per coefficient per point (multiplication by $\cos(m\phi)$, $\sin(m\phi)$, and $\bar P_n^m$), then:
+If we approximate $N_{\mathrm{active}}^{(n)} \approx N_{\mathrm{lines}}$ for most of the run (worst case: many long lines), and each accepted step uses $N_{\mathrm{eval}}$ field evaluations, then:
 $$
-t_{\mathrm{int}}(N) \propto N_{\mathrm{coef}} \sim O(N^2).
-\tag{14}
+t_{\mathrm{trace}} \approx t_{\mathrm{setup}} + N_{\mathrm{lines}}\,N_{\mathrm{steps}}\,N_{\mathrm{eval}} \cdot t_{\mathrm{B,pt}},
+\tag{5}
 $$
-**Source:** Complexity implied by the double sum in Eq. (3) (Alken et al., 2021). The exact constant depends on normalization and recurrence strategy (see `docs/theory/igrf.md`).
+where $t_{\mathrm{B,pt}}$ is the amortized time per point for $\mathbf{B}$ evaluation in the batched regime.  
+**Source:** Dormand & Prince (1980) for $N_{\mathrm{eval}}$ concept; performance accounting model.
 
-Combining Eq. (6) and Eq. (14), the per-point cost scales as:
-$$
-t_{\mathrm{pt}}(N) \approx c_0 + c_1 N^2,
-\tag{15}
-$$
-where $c_0$ captures external-field and fixed overhead, and $c_1$ captures the per-coefficient internal-field cost.  
-**Source:** Derived from Eq. (6) and Eq. (14); internal-field definition from Alken et al. (2021), external-field context from Tsyganenko (1995; 2005).
+Equation (5) highlights why field evaluation throughput is the primary lever for tracer performance.
 
-### 4.3 Scaling with external model complexity
+### 4.3 Scaling with IGRF spherical harmonic degree/order
 
-Tsyganenko models are sums of current-system basis fields with parameter-dependent amplitudes (Tsyganenko, 1995; Tsyganenko & Sitnov, 2005). If the implementation evaluates $K$ modules (ring current, tail, FAC, magnetopause shielding, IMF penetration, etc.), then:
+The IGRF internal field uses a truncated spherical harmonic expansion up to degree $N$ (Alken et al., 2021; see [IGRF Theory](../theory/igrf.md)). The number of $(n,m)$ terms is:
 $$
-t_{\mathrm{ext}} \approx \sum_{k=1}^{K} t_k,
-\tag{16}
+N_{\mathrm{terms}} = \sum_{n=1}^{N} (n+1) = \frac{N(N+3)}{2}.
+\tag{6}
 $$
-where $t_k$ is the per-point cost of module $k$.  
-**Source:** Model decomposition described in Tsyganenko (1995) and summarized in `docs/theory/tsyganenko_models.md`.
+**Source:** Alken et al. (2021) define truncation by degree/order; Eq. (6) is the standard count of coefficients for $m=0,\dots,n$.
 
-In practice, $K$ is fixed for a chosen model (e.g., T96 vs TS04), so external complexity affects constant factors rather than asymptotic scaling with $N_{\mathrm{lines}}$ or $N$.
+If the implementation performs a direct summation over all terms per point, then internal-field compute scales as:
+$$
+t_{\mathrm{IGRF}}(N_{\mathrm{pts}},N) \propto N_{\mathrm{pts}} \, N_{\mathrm{terms}} \sim N_{\mathrm{pts}}\,N^2.
+\tag{7}
+$$
+**Source:** Alken et al. (2021) for the series structure; Eq. (7) is a computational complexity statement derived from Eq. (6).
 
-### 4.4 Scaling with output polyline length
+**Implementation note.** Many implementations compute associated Legendre functions via recurrence (Winch et al., 2005; Alken et al., 2021). The recurrence cost also scales with $N^2$ per point, but with different constants and memory access patterns. If the recurrence is computed on CPU and the summation on GPU (as suggested as a possible strategy in [`project_spec.md`](../../project_spec.md)), then the CPU recurrence can become the limiting factor for large $N_{\mathrm{pts}}$.
 
-Let $\bar N_{\mathrm{out}}$ be the mean number of stored polyline points per line (which may be equal to $\bar N_{\mathrm{steps}}$ or a decimated version). Then:
-$$
-N_{\mathrm{out}} = N_{\mathrm{lines}} \, \bar N_{\mathrm{out}}.
-\tag{17}
-$$
-**Source:** Definition; polyline output is a discretization of the curve defined by Eq. (1) (Tsyganenko, 2002; Dormand & Prince, 1980).
+### 4.4 Scaling with coordinate transforms
 
-The payload size (Eq. (8)) and IO time (Eq. (9)) therefore scale linearly with $N_{\mathrm{lines}}$ and $\bar N_{\mathrm{out}}$:
+Coordinate transforms (GEO↔GSM) depend on time and Earth orientation (Hapgood, 1992; Russell, 1971). For a batch of points, applying a $3\times 3$ rotation is $O(N_{\mathrm{pts}})$ and typically memory-bandwidth bound:
 $$
-t_{\mathrm{IO}} \sim O(N_{\mathrm{lines}} \, \bar N_{\mathrm{out}}).
-\tag{18}
+t_{\mathrm{rot}}(N_{\mathrm{pts}}) \approx t_{0,\mathrm{rot}} + c_{\mathrm{rot}}\,N_{\mathrm{pts}}.
+\tag{8}
 $$
+**Source:** Hapgood (1992) for the existence/necessity of time-dependent rotations; Eq. (8) is a standard linear scaling model for batched matrix-vector products.
 
 ---
 
 ## 5. CPU vs GPU expected crossover point
 
-### 5.1 Conceptual model
+### 5.1 Crossover model
 
-Let $t_{\mathrm{CPU}}(N_{\mathrm{pts}})$ and $t_{\mathrm{GPU}}(N_{\mathrm{pts}})$ be the time to evaluate the field at $N_{\mathrm{pts}}$ points (Scope A). A common performance model is:
+Let $t_{\mathrm{CPU}}(N_{\mathrm{pts}})$ and $t_{\mathrm{GPU}}(N_{\mathrm{pts}})$ be the times for a field evaluation microbenchmark. Using the throughput model (Eq. (3)):
 $$
-t_{\mathrm{CPU}}(N_{\mathrm{pts}}) \approx a_{\mathrm{CPU}} + b_{\mathrm{CPU}} N_{\mathrm{pts}},
-\tag{19}
+t_{\mathrm{CPU}}(N_{\mathrm{pts}}) \approx t_{0,\mathrm{CPU}} + \frac{N_{\mathrm{pts}}}{\Theta_{\mathrm{CPU}}},
+\qquad
+t_{\mathrm{GPU}}(N_{\mathrm{pts}}) \approx t_{0,\mathrm{GPU}} + \frac{N_{\mathrm{pts}}}{\Theta_{\mathrm{GPU}}}.
+\tag{9}
 $$
-$$
-t_{\mathrm{GPU}}(N_{\mathrm{pts}}) \approx a_{\mathrm{GPU}} + b_{\mathrm{GPU}} N_{\mathrm{pts}} + t_{\mathrm{H2D}}(N_{\mathrm{pts}}) + t_{\mathrm{D2H}}(N_{\mathrm{pts}}),
-\tag{20}
-$$
-where:
-- $a_{\mathrm{CPU}}$ is Python/dispatch overhead on CPU,
-- $a_{\mathrm{GPU}}$ is GPU launch + synchronization overhead,
-- $b_{\mathrm{CPU}}$ and $b_{\mathrm{GPU}}$ are per-point slopes,
-- transfer terms depend on whether inputs/outputs cross the host-device boundary.
+**Source:** Generic throughput model; included as an implementation performance model.
 
-**Source:** Standard linear throughput model; the need for repeated field evaluation is implied by Eq. (2) (Tsyganenko, 1995; Alken et al., 2021) and by RK staging in tracing (Dormand & Prince, 1980).
-
-The crossover point $N_{\mathrm{pts}}^\star$ is the smallest $N_{\mathrm{pts}}$ such that $t_{\mathrm{GPU}}(N_{\mathrm{pts}}) < t_{\mathrm{CPU}}(N_{\mathrm{pts}})$.
+The crossover point $N_{\mathrm{pts}}^\star$ where GPU becomes faster satisfies $t_{\mathrm{CPU}}(N_{\mathrm{pts}}^\star)=t_{\mathrm{GPU}}(N_{\mathrm{pts}}^\star)$:
+$$
+N_{\mathrm{pts}}^\star \approx \frac{t_{0,\mathrm{GPU}}-t_{0,\mathrm{CPU}}}{\frac{1}{\Theta_{\mathrm{CPU}}}-\frac{1}{\Theta_{\mathrm{GPU}}}}.
+\tag{10}
+$$
+**Source:** Algebraic solution of Eq. (9); implementation performance model.
 
 ### 5.2 Practical expectations for this repository
 
-Given the repository’s constraints (PyTorch, `float64`, and potentially CPU-side Legendre recurrences for IGRF as suggested in `AGENT.md`), the GPU advantage is expected to appear when:
-1. $N_{\mathrm{pts}}$ is large enough to amortize $a_{\mathrm{GPU}}$ and any transfers, and
-2. the computation is sufficiently vectorized (large contiguous tensors, minimal Python loops).
+Qualitatively:
+- For small $N_{\mathrm{pts}}$ (tens to hundreds), GPU overhead $t_{0,\mathrm{GPU}}$ can dominate, so CPU may be faster.
+- For large $N_{\mathrm{pts}}$ (thousands to millions), GPU throughput $\Theta_{\mathrm{GPU}}$ should dominate, especially when $\mathbf{B}$ evaluation is vectorized and avoids Python loops.
 
-For tracing (Scope B), the effective $N_{\mathrm{pts}}$ is $N_{\mathrm{lines}}\bar N_{\mathrm{steps}}N_{\mathrm{eval}}$ (Eq. (11)), which is typically large. Therefore, even if field evaluation alone has a moderate crossover, tracing workloads usually favor GPU earlier—provided the implementation batches stages across lines.
+For tracing:
+- GPU crossover typically occurs at smaller $N_{\mathrm{lines}}$ than for microbenchmarks because each line requires many field evaluations (Eq. (5)), increasing arithmetic intensity and amortizing overhead.
 
-### 5.3 Crossover table template (to be filled by measurements)
-
-| Workload | CPU time (ms) | GPU time (ms) | Notes |
-|---|---:|---:|---|
-| Field eval, $N_{\mathrm{pts}}=10^3$ | [TO BE FILLED] | [TO BE FILLED] | Include transfers? |
-| Field eval, $N_{\mathrm{pts}}=10^5$ | [TO BE FILLED] | [TO BE FILLED] | Saturation regime |
-| Trace, $N_{\mathrm{lines}}=256$ | [TO BE FILLED] | [TO BE FILLED] | Fixed tolerances |
-| Trace, $N_{\mathrm{lines}}=2048$ | [TO BE FILLED] | [TO BE FILLED] | Interactive target |
-
-**Validation note.** When filling this table, record whether outputs are kept on device (for subsequent GPU rendering) or transferred to host (for WebSocket). The latter can dominate (Eq. (9)).
+**Important limitation.** If any part of the pipeline forces frequent CPU↔GPU transfers inside the integration loop (e.g., CPU-side adaptive logic per step), the crossover point shifts upward dramatically. The tracer should keep the integration loop on-device as much as possible (see Section 7).
 
 ---
 
 ## 6. Memory budget (GPU VRAM usage estimates)
 
-### 6.1 Memory components
+This section provides VRAM budgeting formulas for typical workloads. These are estimates; actual usage depends on tensor layout, padding, and framework allocator behavior.
 
-A typical tracing workload stores:
-1. Seed positions: $N_{\mathrm{lines}}\times 3$.
-2. Current tip positions for active lines: $N_{\mathrm{lines}}\times 3$.
-3. RK stage buffers: multiple arrays of size $N_{\mathrm{lines}}\times 3$ (number depends on integrator implementation; RK45 has multiple stages per step; Dormand & Prince, 1980).
-4. Field vectors $\mathbf{B}$ at stage points: $N_{\mathrm{lines}}\times 3$ per stage (may be reused).
-5. Per-line step size, error estimates, and active masks: $N_{\mathrm{lines}}$.
-6. Output polyline storage: $N_{\mathrm{out}}\times 3$ (if stored densely on device before transfer).
+### 6.1 Core arrays for batched tracing
 
-Let $\beta$ be bytes per scalar (8 for `float64`, 4 for `float32`). If positions and intermediate computations are `float64` (repository policy), then $\beta=8$ for most arrays.
+Assume we trace $N_{\mathrm{lines}}$ lines and store up to $N_{\mathrm{max}}$ points per line (fixed allocation). Let dtype be float64 (8 bytes). Then:
 
-### 6.2 Closed-form estimate
-
-Define:
-- $C_{\mathrm{state}}$: number of `float64` 3-vectors stored per line for integrator state and stages (implementation-dependent),
-- $C_{\mathrm{scalar}}$: number of `float64` scalars stored per line (step size, error, etc.),
-- $N_{\mathrm{out}}$: total output points stored on device (if applicable).
-
-Then an approximate VRAM footprint is:
+- Positions array $\mathbf{R}$ of shape $[N_{\mathrm{lines}}, N_{\mathrm{max}}, 3]$:
 $$
-M_{\mathrm{VRAM}} \approx
-\beta \left[
-(3 C_{\mathrm{state}}) N_{\mathrm{lines}} + C_{\mathrm{scalar}} N_{\mathrm{lines}} + 3 N_{\mathrm{out}}
-\right]
-+ M_{\mathrm{model}},
-\tag{21}
+S_{\mathbf{R}} = N_{\mathrm{lines}}\,N_{\mathrm{max}}\,3 \cdot 8 \ \text{bytes}.
+\tag{11}
 $$
-where $M_{\mathrm{model}}$ includes:
-- IGRF coefficient arrays up to degree $N$ (Alken et al., 2021),
-- Tsyganenko model constants and precomputed tables (Tsyganenko, 1995; Tsyganenko & Sitnov, 2005),
-- any coordinate transform matrices (Hapgood, 1992; Russell, 1971).
 
-**Source:** Memory accounting derived from the data structures implied by Eq. (1) integration (Dormand & Prince, 1980) and Eq. (3) coefficient storage (Alken et al., 2021).
+- Optional field array $\mathbf{B}$ of same shape (if stored):
+$$
+S_{\mathbf{B}} = N_{\mathrm{lines}}\,N_{\mathrm{max}}\,3 \cdot 8 \ \text{bytes}.
+\tag{12}
+$$
 
-### 6.3 Typical workload estimates (template)
+- Active mask / status arrays (int32 or bool), negligible compared to positions for large $N_{\mathrm{max}}$:
+$$
+S_{\mathrm{mask}} \approx N_{\mathrm{lines}} \cdot 4 \ \text{bytes}.
+\tag{13}
+$$
 
-The following table is intentionally parameterized; fill with actual constants once the tracer implementation is finalized.
+**Source:** Memory accounting identities; dtype policy from [`project_spec.md`](../../project_spec.md).
 
-| Scenario | $N_{\mathrm{lines}}$ | $\bar N_{\mathrm{out}}$ | $C_{\mathrm{state}}$ | dtype | Estimated $M_{\mathrm{VRAM}}$ |
-|---|---:|---:|---:|---|---:|
-| Interactive preview | 512 | 500 | [TO BE FILLED] | float64 compute + float32 output | [TO BE FILLED] |
-| Research batch | 4096 | 2000 | [TO BE FILLED] | float64 | [TO BE FILLED] |
-| Stress test | 16384 | 2000 | [TO BE FILLED] | float64 | [TO BE FILLED] |
+If the tracer stores only positions and termination metadata, the dominant term is $S_{\mathbf{R}}$.
 
-**Implementation note (output dtype).** A common strategy is to compute in `float64` but store output polylines in `float32` for visualization, reducing the $3N_{\mathrm{out}}$ term in Eq. (21) by 2×. This is a performance/accuracy trade: the physics is computed in double precision, but the rendered geometry is single precision.
+### 6.2 Example VRAM estimates (placeholders for typical workloads)
 
-### 6.4 Memory-pressure failure modes
+The following table is a *planning tool*; fill with actual chosen $N_{\mathrm{max}}$ and whether $\mathbf{B}$ is stored.
 
-Expected failure modes when $M_{\mathrm{VRAM}}$ approaches device limits:
-- allocator fragmentation (many variable-length outputs),
-- out-of-memory during peak stage-buffer allocation,
-- performance collapse due to implicit paging (if supported) or repeated reallocation.
+| Workload | $N_{\mathrm{lines}}$ | $N_{\mathrm{max}}$ | Stored arrays | Estimated VRAM (GiB) |
+|---|---:|---:|---|---:|
+| Interactive preview | 2,048 | 1,024 | $\mathbf{R}$ only | [TO BE FILLED] |
+| Research batch | 16,384 | 2,048 | $\mathbf{R}$ only | [TO BE FILLED] |
+| High-res + store $\mathbf{B}$ | 8,192 | 4,096 | $\mathbf{R}$ + $\mathbf{B}$ | [TO BE FILLED] |
 
-Mitigations:
-- chunking lines into batches,
-- preallocating fixed-size buffers,
-- storing outputs in a compacted format (prefix sums + packed arrays) rather than per-line Python lists.
+To compute the “$\mathbf{R}$ only” estimate, use Eq. (11) and convert bytes to GiB ($1\,\mathrm{GiB}=2^{30}$ bytes). If storing $\mathbf{B}$, add Eq. (12).
+
+### 6.3 Additional memory consumers
+
+Beyond tracer state, VRAM is used by:
+- IGRF coefficient tensors (size depends on $N$; small compared to tracer arrays for large $N_{\mathrm{lines}}N_{\mathrm{max}}$),
+- intermediate RK stage arrays (multiple $[N_{\mathrm{active}},3]$ tensors),
+- coordinate transform matrices (tiny),
+- PyTorch allocator fragmentation and caching.
+
+**Rule of thumb.** Budget at least 1.3× the theoretical minimum from Eqs. (11)–(12) to account for intermediate tensors and allocator overhead.
 
 ---
 
 ## 7. Optimization roadmap (what to optimize first)
 
-This roadmap is ordered by expected impact on end-to-end throughput for tracing-heavy workloads.
+This roadmap is ordered by expected impact on end-to-end runtime for large ensembles.
 
-### 7.1 First priority: maximize batching and minimize Python overhead
+### 7.1 First priority: reduce $\mathbf{B}$ evaluation cost per point
 
-Because tracing requires repeated field evaluations (Eq. (12)), the highest leverage is ensuring that each RK stage evaluates $\mathbf{B}$ for all active lines in a single batched tensor operation. Avoid per-line Python loops.
+Because tracer runtime scales with the number of field evaluations (Eq. (5)), the highest leverage is improving $\Theta_{\mathrm{B}}$ in Eq. (3).
 
-**Rationale.** Kernel launch overhead and Python dispatch overhead are fixed costs that dominate small batches; batching increases arithmetic intensity and GPU occupancy.
+Actions:
+1. **Fuse operations**: avoid multiple passes over the same arrays (e.g., compute internal+external in one batched function when possible).
+2. **Avoid Python loops**: ensure all per-point operations are vectorized tensor ops.
+3. **Minimize coordinate transforms**: if possible, evaluate both internal and external fields in a common frame with a single transform per point batch (Hapgood, 1992; Russell, 1971).
+4. **Chunking strategy**: for very large $N_{\mathrm{pts}}$, process in chunks sized to saturate GPU without exceeding VRAM (see Section 6).
 
-### 7.2 Second priority: reduce device↔host transfers and serialization cost
+### 7.2 Second priority: keep the tracer loop on-device
 
-For interactive visualization, output transfer and packing can dominate (Eq. (9)). Strategies:
-- keep intermediate results on GPU until the final output,
-- decimate polylines (store every $k$th accepted step) for visualization while preserving full-resolution traces for offline analysis,
-- compress output (e.g., `float32`, delta encoding) before transfer.
+Adaptive RK methods (Dormand & Prince, 1980) can be implemented with device-side masking and step-size updates. Performance pitfalls include:
+- transferring active tips to CPU each step,
+- CPU-side termination checks,
+- or per-line Python control flow.
 
-**Physics constraint.** Decimation must not change the traced curve; it only changes the sampling density of the curve defined by Eq. (1) (Tsyganenko, 2002; Dormand & Prince, 1980).
+Actions:
+1. **Device-side masks**: maintain an “active” boolean mask and update it on GPU.
+2. **Avoid per-step D2H**: only transfer results at the end of tracing (or at coarse intervals for streaming).
+3. **Batch termination checks**: compute $r=\|\mathbf{r}\|$ and compare to $r_{\min}, r_{\max}$ in a vectorized way (see [Field Line Tracing (Theory)](../theory/field_line_tracing.md) for termination concepts).
 
-### 7.3 Third priority: optimize field evaluation kernels
+### 7.3 Third priority: reduce memory traffic and storage
 
-Field evaluation is the inner loop (Eq. (12)). Optimize:
-- fuse operations to reduce intermediate allocations,
-- precompute parameter-dependent constants for Tsyganenko modules once per frame (Tsyganenko, 1995; Tsyganenko & Sitnov, 2005),
-- for IGRF, reuse Legendre values across points only when valid (usually not, because $\theta$ varies per point), but ensure the recurrence is efficient (Alken et al., 2021; see `docs/theory/igrf.md`).
+Storing full polylines at high resolution can dominate VRAM and D2H transfer time (Eq. (2)).
 
-### 7.4 Fourth priority: adaptive-step control efficiency
+Actions:
+1. **Store positions only** unless $\mathbf{B}$ is required for analysis.
+2. **Downsample for visualization**: keep a high-res trace internally but transmit a decimated polyline to the browser.
+3. **Use float32 for visualization payloads** (only at the final serialization step) while keeping compute in float64 (repository policy).
 
-Adaptive RK45 requires error estimation and step-size updates (Dormand & Prince, 1980). On GPU, divergence occurs because different lines accept/reject steps differently. Mitigations:
-- group lines by similar step sizes (optional; complexity trade),
-- use masks to keep a single batched kernel path,
-- cap minimum/maximum step sizes to reduce pathological behavior near boundaries.
+### 7.4 Fourth priority: optimize IGRF evaluation strategy
 
-### 7.5 Fifth priority: coordinate transforms and magnetopause checks
+IGRF evaluation scales roughly as $O(N^2)$ in degree (Eq. (7)) (Alken et al., 2021). If IGRF becomes a bottleneck:
+1. Consider precomputing Legendre functions for repeated $\theta$ values (if the workload has structured grids).
+2. Consider separating “physics accuracy” runs (full $N$) from “interactive” runs (reduced $N$), with explicit documentation of the truncation choice (Alken et al., 2021; see [IGRF Theory](../theory/igrf.md)).
 
-Coordinate transforms (Hapgood, 1992; Russell, 1971) and magnetopause boundary checks (often Shue et al., 1998 in Tsyganenko contexts) can be nontrivial if done per point with trigonometric functions. Optimize by:
-- precomputing rotation matrices per timestamp,
-- using vectorized trig operations,
-- minimizing branching in boundary checks.
-
-**Cross-reference.** Magnetopause parameterization details are documented in `docs/theory/tsyganenko_models.md` (Shue et al., 1998; Tsyganenko, 1995).
+**Caution.** Any truncation or approximation must be validated against IAGA synthetic values (Alken et al., 2021) and documented in the relevant verification report.
 
 ---
 
@@ -447,181 +396,133 @@ Coordinate transforms (Hapgood, 1992; Russell, 1971) and magnetopause boundary c
 
 ### 8.1 Repository benchmark entry points
 
-This repository specifies that benchmarks live under `bench/` (see `AGENT.md`). This document does **not** invent benchmark scripts or CLI flags. Instead, it defines the expected command patterns and output schema that benchmark scripts in `bench/` should implement.
+This repository reserves `bench/` for performance benchmarks (see `AGENT.md`). The exact scripts may vary; therefore this section specifies the *expected interface* and output format rather than inventing filenames.
 
-**Assumption (explicit).** There exists (or will exist) at least one benchmark runner in `bench/` that can be invoked via Python (e.g., `python -m bench.<name>`). If the repository uses a different mechanism (e.g., `pytest-benchmark`), adapt the commands below to that mechanism while preserving the output schema.
+**Assumption.** At least one benchmark script exists or will exist under `bench/` that can run:
+- field evaluation microbenchmarks,
+- tracer benchmarks,
+- and end-to-end benchmarks.
 
-### 8.2 Command patterns (to be implemented by `bench/`)
+If such scripts are not yet present, they should be added in a separate task (outside the scope of this documentation-only change).
 
-**Field evaluation benchmark (Scope A):**
+### 8.2 Standard command pattern
+
+Benchmarks should be runnable as:
+
 ```bash
-python -m bench.field_eval \
-  --backend cpu \
-  --model t96 \
-  --igrf-degree 13 \
-  --n-points 100000 \
-  --warmup 10 \
-  --runs 30 \
+python -m bench.<benchmark_module> --backend {cpu,gpu} \
+  --n_pts 1000000 \
+  --n_lines 4096 --n_max 2048 \
+  --warmup 10 --runs 30 \
   --dtype float64 \
-  --output-json bench_out/field_eval_cpu.json
+  --output_json artifacts/bench/<name>.json
 ```
+
+and/or via a Makefile target if provided:
 
 ```bash
-python -m bench.field_eval \
-  --backend gpu \
-  --model t96 \
-  --igrf-degree 13 \
-  --n-points 100000 \
-  --warmup 10 \
-  --runs 30 \
-  --dtype float64 \
-  --output-json bench_out/field_eval_gpu.json
+make bench FIELD=trace BACKEND=gpu N_LINES=4096 N_MAX=2048 RUNS=10
 ```
 
-**Tracing benchmark (Scope B):**
-```bash
-python -m bench.trace \
-  --backend gpu \
-  --model t96 \
-  --igrf-degree 13 \
-  --n-lines 2048 \
-  --seed-grid equatorial \
-  --r-min 1.0 \
-  --r-max 30.0 \
-  --atol 1e-6 \
-  --rtol 1e-6 \
-  --warmup 10 \
-  --runs 30 \
-  --output-json bench_out/trace_gpu.json
-```
+**Note.** The repository may not currently provide these exact entry points; the intent is to standardize future benchmark tooling.
 
-**End-to-end benchmark (Scope C):**
-```bash
-python -m bench.end_to_end \
-  --backend gpu \
-  --model t96 \
-  --igrf-degree 13 \
-  --n-lines 2048 \
-  --serialize websocket_float32 \
-  --warmup 10 \
-  --runs 30 \
-  --output-json bench_out/e2e_gpu.json
-```
-
-### 8.3 Expected output format (JSON schema)
+### 8.3 Expected output schema (JSON)
 
 Benchmarks should emit a JSON object with at least:
 
 ```json
 {
-  "meta": {
-    "timestamp_utc": "YYYY-MM-DDTHH:MM:SSZ",
-    "git_commit": "abcdef0",
-    "host": {
-      "os": "...",
-      "python": "...",
-      "torch": "...",
-      "rocm_or_cuda": "...",
-      "cpu": "...",
-      "gpu": "..."
-    }
+  "name": "trace_gpu",
+  "timestamp_utc": "2026-03-09T12:34:56Z",
+  "backend": "gpu",
+  "dtype": "float64",
+  "problem": {
+    "n_pts": 1000000,
+    "n_lines": 4096,
+    "n_max": 2048
   },
-  "config": {
-    "scope": "field_eval|trace|end_to_end",
-    "backend": "cpu|gpu",
-    "model": "t96|ts04|...",
-    "igrf_degree": 13,
-    "dtype": "float64",
-    "warmup": 10,
-    "runs": 30,
-    "n_points": 100000,
-    "n_lines": 2048,
-    "atol": 1e-6,
-    "rtol": 1e-6
+  "timing_seconds": {
+    "warmup_runs": 10,
+    "measured_runs": 30,
+    "wall_times": [0.123, 0.121, 0.120],
+    "median": 0.121,
+    "iqr": 0.003
   },
-  "results": {
-    "times_s": [0.0123, 0.0121, 0.0124],
-    "median_s": 0.0122,
-    "mean_s": 0.0123,
-    "std_s": 0.0002,
-    "throughput_points_per_s": 8200000.0
+  "transfers_bytes": {
+    "h2d": 98304,
+    "d2h": 100663296
   },
-  "breakdown": {
-    "field_s": 0.0100,
-    "trace_s": 0.0000,
-    "h2d_s": 0.0005,
-    "d2h_s": 0.0008,
-    "serialize_s": 0.0009
+  "environment": {
+    "os": "...",
+    "python": "...",
+    "torch": "...",
+    "gpu": "...",
+    "rocm_or_cuda": "..."
   }
 }
 ```
 
-**Notes.**
-- `breakdown` keys are optional but strongly recommended for diagnosing bottlenecks (Section 3).
-- `throughput_points_per_s` should be computed as $N_{\mathrm{pts}}/\tilde t$ for Scope A, where $N_{\mathrm{pts}}$ is the number of evaluated points and $\tilde t$ is the median time (Eq. (5) for statistics; Eq. (4) for timing).
-- For tracing, report both “lines per second” and “field evals per second” using Eq. (11).
+This schema supports:
+- plotting scaling curves,
+- computing crossover points (Section 5),
+- and tracking regressions over time.
 
-### 8.4 Benchmark result tables (placeholders)
+### 8.4 Expected human-readable summary
 
-**Field evaluation throughput (Scope A).**
+In addition to JSON, benchmarks should print a concise summary:
 
-| Backend | Model | $N$ (IGRF degree) | $N_{\mathrm{pts}}$ | Median time (ms) | Throughput (Mpts/s) |
-|---|---|---:|---:|---:|---:|
-| CPU | T96 | 13 | $10^5$ | [TO BE FILLED] | [TO BE FILLED] |
-| GPU | T96 | 13 | $10^5$ | [TO BE FILLED] | [TO BE FILLED] |
-
-**Tracing throughput (Scope B).**
-
-| Backend | Model | $N_{\mathrm{lines}}$ | $\bar N_{\mathrm{steps}}$ | Median time (ms) | Lines/s |
-|---|---|---:|---:|---:|---:|
-| CPU | T96 | 512 | [TO BE FILLED] | [TO BE FILLED] | [TO BE FILLED] |
-| GPU | T96 | 2048 | [TO BE FILLED] | [TO BE FILLED] | [TO BE FILLED] |
-
-**End-to-end frame time (Scope C).**
-
-| Backend | $N_{\mathrm{lines}}$ | Payload (MB) | Median frame time (ms) | FPS |
-|---|---:|---:|---:|---:|
-| GPU | 2048 | [TO BE FILLED] | [TO BE FILLED] | [TO BE FILLED] |
+```
+BENCH trace (gpu, float64)
+N_lines=4096  N_max=2048
+warmup=3  runs=10
+median_wall=0.121 s  iqr=0.003 s
+H2D=0.1 MB  D2H=96.0 MB
+```
 
 ---
 
-## 9. Validation (how to verify performance claims)
+## 9. Validation
 
-This document’s performance model is validated by running the benchmark suite and checking that measured scaling matches the predicted trends:
+This document is validated by ensuring that:
+1. The benchmark harness follows the warm-up and run-count protocol in Section 2.
+2. Output includes environment metadata and timing distributions (not just a single number).
+3. Scaling curves produced from benchmark outputs are consistent with the qualitative models in Section 4:
+   - linear scaling with $N_{\mathrm{pts}}$ at large sizes (Eq. (3)),
+   - approximately linear scaling with $N_{\mathrm{lines}}$ when $N_{\mathrm{steps}}$ is fixed (Eq. (5)),
+   - and approximately quadratic scaling with IGRF degree $N$ if internal evaluation is not otherwise optimized (Eq. (7)) (Alken et al., 2021).
 
-1. **Linear scaling with $N_{\mathrm{pts}}$** in Scope A once overheads are amortized (Eq. (19)–(20)).
-2. **Approximately linear scaling with $N_{\mathrm{lines}}$** in Scope B at fixed tolerances, until GPU saturation or IO bottlenecks (Eq. (12)).
-3. **Quadratic scaling with IGRF degree $N$** for internal-field-dominated workloads (Eq. (14)–(15)), consistent with the coefficient count in Eq. (13) (Alken et al., 2021).
-4. **IO scaling with output size** (Eq. (18)) by varying decimation or maximum steps.
-
-**Procedure.**
-- Run the benchmark commands in Section 8 for multiple values of:
-  - $N_{\mathrm{pts}}\in\{10^3,10^4,10^5,10^6\}$,
-  - $N_{\mathrm{lines}}\in\{128,512,2048,8192\}$,
-  - $N\in\{8,13\}$ (or other supported degrees).
-- Plot median time vs parameter on log-log axes and fit slopes.
-- Confirm slopes are consistent with Eq. (12), Eq. (15), and Eq. (18).
-
-**Correctness guardrail.** Performance benchmarks must not silently change numerical results. Any optimization that changes dtype, tolerance, or termination logic must be accompanied by correctness checks against the theory/verification documents (see `docs/verification/` and the tracer theory in `docs/theory/field_line_tracing.md`). The physical definitions of GSM and tilt (Russell, 1971; Hapgood, 1992) must remain unchanged.
+For physics correctness validation of the underlying field models and tracer (distinct from performance validation), see:
+- [IGRF Theory](../theory/igrf.md) and its verification report: [Verification](../verification/igrf_verification.md) (forthcoming).
+- [Field Line Tracing (Theory)](../theory/field_line_tracing.md) and its verification report: [Verification](../verification/field_line_tracing_verification.md) (forthcoming).
+- [Tsyganenko Models (T96) Theory](../theory/tsyganenko_models.md) and its verification report: [Verification](../verification/t96_verification.md) (forthcoming).
 
 ---
 
-## 10. Limitations and interpretation guidance
+## 10. Bibliography
 
-1. **Empirical model validity vs performance.** Faster evaluation does not extend the physical validity range of the Tsyganenko models. Users must interpret results within the model’s intended parameter ranges (Tsyganenko, 1995; Tsyganenko & Sitnov, 2005).
-2. **Adaptive tracing variability.** $\bar N_{\mathrm{steps}}$ can vary strongly with seed location and driving conditions; performance numbers must report the seed distribution and parameters (Section 2.4).
-3. **Hardware dependence.** GPU performance depends on VRAM bandwidth, compute capability, and driver stack. Always report the environment metadata (Section 8.3).
-4. **Synchronization artifacts.** Wall-clock timing can be distorted by synchronization placement. Use consistent timing scopes and explicit synchronization (Section 2.2).
+- Alken, P., et al. (2021). *International Geomagnetic Reference Field: the thirteenth generation.* Earth, Planets and Space, 73, 49. (IGRF definition and truncation by degree/order; see [IGRF Theory](../theory/igrf.md).)
+- Dormand, J. R., & Prince, P. J. (1980). *A family of embedded Runge-Kutta formulae.* Journal of Computational and Applied Mathematics, 6, 19–26. (Multi-stage RK structure underlying tracer cost model; see [Field Line Tracing (Theory)](../theory/field_line_tracing.md).)
+- Hapgood, M. A. (1992). *Space physics coordinate transformations: A user guide.* Planetary and Space Science, 40(5), 711–717. (Time-dependent coordinate transforms; impacts performance via rotation costs.)
+- Russell, C. T. (1971). *Geophysical coordinate transformations.* Cosmic Electrodynamics, 2, 184–196. (Definition of GSM and related frames.)
+- Shue, J.-H., et al. (1998). *Magnetopause location under extreme solar wind conditions.* Journal of Geophysical Research, 103(A8), 17691–17700. (Magnetopause parameterization used in Tsyganenko-class pipelines; relevant for termination/boundary checks in end-to-end workloads.)
+- Tsyganenko, N. A. (1989). *A magnetospheric magnetic field model with a warped tail current sheet.* Planetary and Space Science, 37(1), 5–20. (Tail current structure context; informs external field evaluation complexity.)
+- Tsyganenko, N. A. (1995). *Modeling the Earth's magnetospheric magnetic field confined within a realistic magnetopause.* Journal of Geophysical Research, 100(A4), 5599–5612. (T96 external field structure; see [Tsyganenko Models (T96) Theory](../theory/tsyganenko_models.md).)
+- Tsyganenko, N. A., & Sitnov, M. I. (2005). *Modeling the dynamics of the inner magnetosphere during strong geomagnetic storms.* Journal of Geophysical Research, 110, A03208. (Later Tsyganenko model context; informs expected external evaluation complexity.)
 
 ---
 
-## 11. Bibliography
+## Related Documents
 
-- Alken, P., Thébault, E., Beggan, C. D., et al. (2021). *International Geomagnetic Reference Field: the thirteenth generation.* Earth, Planets and Space, 73, 49. (IGRF definition and coefficients; see Eq. (3).)
-- Dormand, J. R., & Prince, P. J. (1980). *A family of embedded Runge–Kutta formulae.* Journal of Computational and Applied Mathematics, 6, 19–26. (RK45/DOPRI5 stages and adaptive control; see Eq. (1), Eq. (7)–(12) in tracer theory.)
-- Hapgood, M. A. (1992). *Space physics coordinate transformations: A user guide.* Planetary and Space Science, 40(5), 711–717. (Coordinate transforms used to define GSM and related frames.)
-- Russell, C. T. (1971). *Geophysical coordinate transformations.* Cosmic Electrodynamics, 2, 184–196. (GSM definition and dipole tilt conventions.)
-- Shue, J.-H., Chao, J. K., Fu, H. C., et al. (1998). *Magnetopause location under extreme solar wind conditions.* Journal of Geophysical Research, 103(A8), 17691–17700. (Magnetopause parameterization commonly used with Tsyganenko models; relevant to boundary checks and shielding contexts.)
-- Tsyganenko, N. A. (1989). *A magnetospheric magnetic field model with a warped tail current sheet.* Planetary and Space Science, 37(1), 5–20. (Tail current sheet concepts; informs external-field complexity.)
-- Tsyganenko, N. A. (1995). *Modeling the Earth's magnetospheric magnetic field confined within a realistic magnetopause.* Journal of Geophysical Research, 100(A4), 5599–5612. (T96 model decomposition and parameterization; see Eq. (2).)
-- Tsyganenko, N. A., & Sitnov, M. I. (2005). *Modeling the dynamics of the inner magnetosphere during strong geomagnetic storms.* Journal of Geophysical Research, 110, A03208. (TS04 storm-time model; external-field complexity and parameter dependence.)
+**References (cross-links used in this document):**
+- [`project_spec.md`](../../project_spec.md)
+- [IGRF Theory](../theory/igrf.md)
+- [Field Line Tracing (Theory)](../theory/field_line_tracing.md)
+- [Tsyganenko Models (T96) Theory](../theory/tsyganenko_models.md)
+- [Verification: IGRF](../verification/igrf_verification.md) (forthcoming)
+- [Verification: Field Line Tracing](../verification/field_line_tracing_verification.md) (forthcoming)
+- [Verification: T96](../verification/t96_verification.md) (forthcoming)
+
+**Documents that depend on this document (expected):**
+- `docs/impl/tracer.md` (forthcoming) — should reference Sections 3–7 for performance guidance.
+- `docs/impl/igrf.md` (forthcoming) — should reference Section 4.3 for $N$-scaling and Section 7.4 for optimization priorities.
+- `docs/verification/performance_regression.md` (forthcoming) — should use Section 2 and Section 8 as the benchmark protocol and output schema.

@@ -1,17 +1,8 @@
-% docs/latex/main.tex
-%
-% GPU-Accelerated Tsyganenko Magnetosphere Simulation — Technical Report
-%
-% Build:
-%   cd docs/latex
-%   make
-%
 \documentclass[11pt]{article}
 
-% ---------- Packages ----------
+% --- Core packages ---
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
-
 \usepackage{lmodern}
 \usepackage{microtype}
 
@@ -19,78 +10,95 @@
 \geometry{margin=1in}
 
 \usepackage{amsmath, amssymb, amsfonts}
-\usepackage{mathtools}
+\usepackage{bm}
 
 \usepackage{graphicx}
 \usepackage{booktabs}
-\usepackage{array}
 \usepackage{longtable}
+\usepackage{array}
 
 \usepackage[hidelinks]{hyperref}
-\usepackage[nameinlink,capitalise,noabbrev]{cleveref}
+\usepackage[nameinlink,noabbrev]{cleveref}
 
-\usepackage[numbers,sort&compress]{natbib}
+% --- Bibliography (BibTeX) ---
+\bibliographystyle{plain}
 
-% ---------- Metadata ----------
+% --- Convenience macros ---
+\newcommand{\Rearth}{R_E}
+\newcommand{\GSM}{\mathrm{GSM}}
+\newcommand{\GEO}{\mathrm{GEO}}
+\newcommand{\nT}{\mathrm{nT}}
+
 \title{GPU-Accelerated Tsyganenko Magnetospheric Field Simulation\\Technical Report}
 \author{Repository: \texttt{tsyganenko}}
 \date{\today}
 
-% ---------- Convenience macros ----------
-\newcommand{\Ree}{R_E}
-\newcommand{\GSM}{\mathrm{GSM}}
-\newcommand{\nT}{\mathrm{nT}}
-
 \begin{document}
 
-% ---------- Title page ----------
+% --- Title page ---
 \begin{titlepage}
   \centering
   \vspace*{1.5cm}
-  {\LARGE GPU-Accelerated Tsyganenko Magnetospheric Field Simulation\par}
+  {\LARGE\bfseries GPU-Accelerated Tsyganenko Magnetospheric Field Simulation\par}
   \vspace{0.5cm}
   {\Large Technical Report\par}
   \vspace{1.0cm}
   {\large Repository: \texttt{tsyganenko}\par}
-  \vspace{0.25cm}
+  \vspace{0.5cm}
   {\large \today\par}
   \vfill
 
   \begin{minipage}{0.9\textwidth}
-  \textbf{Abstract.}
-  This PDF report is the LaTeX-compiled technical companion to the repository's
-  web-served scientific documentation. It is organized into theory chapters
-  (Tsyganenko external field models, IGRF internal field, coordinate systems,
-  boundary surfaces, and field-line tracing), implementation chapters (GPU
-  architecture, data pipeline, visualization, and performance), and a verification
-  summary. In the current pass, chapters are intentionally minimal stubs that
-  point to the corresponding full Markdown white papers under \texttt{docs/}.
+  \textbf{Build note.} This PDF is generated from \texttt{docs/latex/} and is intended
+  to mirror (and eventually subsume) the web-served Markdown documentation in
+  \texttt{docs/theory/}, \texttt{docs/impl/}, and \texttt{docs/verification/}.
   \end{minipage}
 
   \vfill
 \end{titlepage}
 
+% --- Abstract ---
+\begin{abstract}
+This report is the LaTeX/PDF counterpart to the repository documentation for a GPU-accelerated
+implementation of Tsyganenko-class empirical magnetospheric magnetic field models coupled with an
+internal geomagnetic field model (IGRF) and a massively parallel field-line tracer. The primary
+computational frame is Geocentric Solar Magnetospheric (GSM) coordinates, with distances expressed
+in Earth radii ($\Rearth$) and magnetic field in nanotesla ($\nT$). The report is organized into
+theory chapters (models, coordinates, boundaries, and tracing), implementation chapters (GPU
+architecture, data pipeline, visualization, and performance), and a verification summary. The
+present version is a compilable skeleton; chapter content is referenced to the corresponding
+Markdown documents and will be expanded in a future pass.
+\end{abstract}
+
 \tableofcontents
 \newpage
 
-% ---------- Chapters (stubs for now) ----------
-\input{chapters/01_introduction.tex}
-\input{chapters/02_tsyganenko_models.tex}
-\input{chapters/03_igrf.tex}
-\input{chapters/04_coordinates.tex}
-\input{chapters/05_boundaries.tex}
-\input{chapters/06_field_line_tracing.tex}
+% =========================
+% Theory chapters
+% =========================
+\input{chapters/theory_tsyganenko_models.tex}
+\input{chapters/theory_igrf.tex}
+\input{chapters/theory_coordinates.tex}
+\input{chapters/theory_boundaries.tex}
+\input{chapters/theory_field_line_tracing.tex}
 
-\input{chapters/07_gpu_architecture.tex}
-\input{chapters/08_data_pipeline.tex}
-\input{chapters/09_visualization.tex}
-\input{chapters/10_performance.tex}
+% =========================
+% Implementation chapters
+% =========================
+\input{chapters/impl_gpu_architecture.tex}
+\input{chapters/impl_data_pipeline.tex}
+\input{chapters/impl_visualization.tex}
+\input{chapters/impl_performance.tex}
 
-\input{chapters/11_verification_summary.tex}
+% =========================
+% Verification summary
+% =========================
+\input{chapters/verification_summary.tex}
 
-% ---------- Bibliography ----------
+% =========================
+% Bibliography
+% =========================
 \newpage
-\bibliographystyle{unsrtnat}
 \bibliography{references}
 
 \end{document}

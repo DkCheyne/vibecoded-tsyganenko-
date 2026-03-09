@@ -1,0 +1,29 @@
+\section{Verification Summary}
+
+\subsection{Scope and status}
+This chapter will summarize verification of the major physics and numerical
+modules against authoritative references and synthetic test vectors. The
+repository verification system is documented in the web-served reports under
+\texttt{docs/verification/}. This LaTeX chapter is currently a stub that points
+to those reports.
+
+\subsection{Expected verification artifacts}
+\begin{itemize}
+  \item IGRF coefficient parsing and field evaluation spot checks against IAGA
+        synthetic values (Alken et al., 2021): \texttt{docs/verification/igrf\_verification.md} (forthcoming)
+  \item Coordinate transform sanity checks (Russell, 1971; Hapgood, 1992):
+        \texttt{docs/verification/coords\_dipole\_tilt\_verification.md}
+  \item Tsyganenko model regression tests against canonical implementations:
+        \texttt{docs/verification/t96\_verification.md} (forthcoming),
+        \texttt{docs/verification/ts04\_verification.md} (forthcoming)
+  \item Field-line tracer convergence and invariance tests:
+        \texttt{docs/verification/field\_line\_tracing\_verification.md} (forthcoming)
+\end{itemize}
+
+\subsection{Build-time validation}
+To validate this report compiles:
+\begin{verbatim}
+cd docs/latex
+make
+\end{verbatim}
+The output PDF is \texttt{docs/latex/main.pdf}.

@@ -1,0 +1,27 @@
+\section{Implementation: GPU Architecture}
+
+\subsection{Scope and status}
+This chapter will describe the GPU compute architecture used to accelerate field
+evaluation and field-line tracing. The repository targets PyTorch with ROCm
+support for AMD GPUs, with a CPU fallback path for correctness and portability.
+The chapter will cover: tensor layout, batching strategy, precision policy
+(\texttt{float64}), and CPU$\rightarrow$GPU$\rightarrow$CPU transfer patterns.
+
+\subsection{Current source of truth}
+Implementation details are expected to be documented in:
+\begin{itemize}
+  \item \texttt{docs/impl/gpu\_architecture.md} (forthcoming)
+\end{itemize}
+
+\subsection{Related modules}
+\begin{itemize}
+  \item \texttt{src/igrf/}
+  \item \texttt{src/tsyganenko/}
+  \item \texttt{src/tracer/}
+\end{itemize}
+
+\subsection{Verification linkage}
+Performance and correctness verification are expected to be summarized in:
+\begin{itemize}
+  \item \texttt{docs/verification/performance\_verification.md} (forthcoming)
+\end{itemize}

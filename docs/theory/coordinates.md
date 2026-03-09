@@ -1,23 +1,20 @@
-# Coordinate Frames for Tsyganenko-Class Magnetospheric Field Modeling (GEO, GSE, GSM, SM)
+# Coordinate Frames and Time-Dependent Rotations for Tsyganenko-Class Magnetospheric Modeling (Theory White Paper)
 
-**Scope.** This white paper defines the geocentric coordinate frames used in this repository—**GEO**, **GSE**, **GSM**, and **SM**—and specifies the **rotation matrices** used to transform vectors between them. The intended use is GPU-accelerated evaluation of Tsyganenko external field models and IGRF internal field models, with all physics computations performed primarily in **GSM** coordinates (Russell, 1971; Hapgood, 1992). This document is written to be implementation-oriented while remaining research-grade and traceable to canonical sources.
+**Scope.** This document defines the geocentric coordinate frames used throughout this repository—**GEO**, **GSE**, **GSM**, and **SM**—and specifies the **time-dependent rotation matrices** that map vectors between them. The intended use is (i) transforming positions $\mathbf{r}$ (in $R_E$) and magnetic field vectors $\mathbf{B}$ (in nT) between Earth-fixed and Sun-/dipole-aligned frames, and (ii) computing the **dipole tilt angle** $\psi$ required by Tsyganenko external field models.
 
-**Coordinate and unit policy.** Unless explicitly stated:
-- Vectors are expressed in **Cartesian** coordinates.
-- Distances are in Earth radii ($R_E$).
-- Magnetic field is in nanotesla (nT).
-- Angles are in radians internally (degrees may appear only in tables).
-- The primary working frame for magnetospheric physics is **GSM** (Russell, 1971; Hapgood, 1992).
+**Repository context.** The simulation’s primary physics frame is **GSM** because Tsyganenko external models are formulated in GSM (Russell, 1971; Hapgood, 1992; Tsyganenko, 1995; Tsyganenko & Sitnov, 2005). The internal field (IGRF) is naturally defined in an Earth-fixed frame (GEO) and must be rotated into GSM (Alken et al., 2021; Hapgood, 1992). High-level context is in [`project_spec.md`](../../project_spec.md). This document is used by:
+- [IGRF Theory](./igrf.md) (GEO evaluation + GEO→GSM rotation),
+- [Tsyganenko Models](./tsyganenko_models.md) (GSM inputs and dipole tilt),
+- [Field Line Tracing](./field_line_tracing.md) (frame consistency for tracing).
+
+A corresponding verification report is expected at [Verification](../verification/coordinates_verification.md) (forthcoming). Implementation notes are expected at [Coordinate Transforms Implementation](../impl/coordinates.md) (forthcoming).
+
+**Coordinate and unit policy.** Unless explicitly stated, vectors are expressed in **GSM** coordinates. Distances are in Earth radii ($R_E$), magnetic field in nanotesla (nT), and angles are in **radians internally** (degrees may appear only in tables). This is consistent with the repository-wide conventions in [`project_spec.md`](../../project_spec.md).
 
 **Assumptions (explicit).**
-1. We treat Earth as a rigid body with a well-defined Earth-fixed geographic frame (GEO) and ignore polar motion and sub-daily Earth orientation corrections unless explicitly included via an external Earth orientation parameter (EOP) pipeline. Hapgood (1992) discusses the idealized transforms used in space physics; high-precision geodesy is out of scope here.
-2. We use the **centered dipole axis** (geodipole) as the magnetic axis for GSM/SM definitions, consistent with Russell (1971) and Hapgood (1992). If a higher-order IGRF-derived dipole is used, the dipole axis must be computed from IGRF Gauss coefficients (Alken et al., 2021); this document does not reproduce those coefficients.
-3. We use the Sun direction derived from standard solar ephemeris approximations as in Hapgood (1992). If higher-precision ephemerides (e.g., JPL DE) are required, they must be integrated consistently; this document does not invent an ephemeris API.
-
-**Repository cross-references.**
-- Internal field (IGRF) theory: `docs/theory/igrf.md` (Alken et al., 2021).
-- External field models (Tsyganenko family) theory: `docs/theory/tsyganenko_models.md` (Tsyganenko, 1995; Shue et al., 1998).
-- Field line tracing theory (uses GSM): `docs/theory/field_line_tracing.md`.
+1. The rotation conventions follow Hapgood (1992) Space Science Reviews 61:1 and Russell (1971) Cosmic Electrodynamics 2:184. Where multiple equivalent conventions exist in the literature, we adopt Hapgood’s right-handed, orthonormal triads and rotation composition order (Hapgood, 1992).
+2. The “dipole axis” used for GSM/SM is the **centered geomagnetic dipole** direction (first-degree IGRF dipole) rather than a full multipole axis; this matches common Tsyganenko/GEOPACK usage (Russell, 1971; Hapgood, 1992; Tsyganenko, 1995). Exact computation from IGRF coefficients is described in [IGRF Theory](./igrf.md).
+3. Time dependence enters through (i) Earth rotation (UT1/UTC approximation), (ii) the Sun direction (apparent ecliptic longitude), and (iii) slow secular variation of the dipole axis (Hapgood, 1992; Alken et al., 2021). This document describes the required quantities and their roles; authoritative numerical algorithms and constants are in Hapgood (1992) and IGRF documentation (Alken et al., 2021).
 
 ---
 
@@ -25,48 +22,172 @@
 
 ### 1.1 Notation table
 
+All vectors are column vectors unless stated otherwise.
+
 | Symbol | Units | Definition |
 |---|---:|---|
-| $\mathbf{v}$ | varies | A generic 3-vector (position, field, etc.) |
-| $\mathbf{v}^{A}$ | varies | Components of $\mathbf{v}$ expressed in frame $A$ |
-| $\mathbf{R}_{A\leftarrow B}$ | – | Rotation matrix mapping components from frame $B$ to frame $A$: $\mathbf{v}^{A}=\mathbf{R}_{A\leftarrow B}\mathbf{v}^{B}$ |
-| $\hat{\mathbf{x}}_A,\hat{\mathbf{y}}_A,\hat{\mathbf{z}}_A$ | – | Unit basis vectors of frame $A$ |
-| $\mathrm{UT}$ | s or date-time | Universal Time (UTC used operationally; UT1 differences ignored unless EOP applied) |
-| $t$ | – | Time argument (typically UTC date-time) |
-| $\lambda_\odot(t)$ | rad | Apparent ecliptic longitude of the Sun (geocentric) |
-| $\epsilon(t)$ | rad | Obliquity of the ecliptic (Earth’s axial tilt) |
-| $\alpha_\odot(t)$ | rad | Sun right ascension (geocentric) |
-| $\delta_\odot(t)$ | rad | Sun declination (geocentric) |
+| $t$ | s or day | Time (UTC/UT) at which transforms are evaluated |
+| $\mathbf{r}$ | $R_E$ | Position vector (geocentric) |
+| $\mathbf{B}$ | nT | Magnetic field vector |
+| $\hat{\mathbf{x}},\hat{\mathbf{y}},\hat{\mathbf{z}}$ | – | Unit basis vectors of a frame (right-handed) |
+| $\mathbf{R}_{A\to B}(t)$ | – | $3\times 3$ rotation matrix mapping components from frame $A$ to frame $B$ at time $t$ |
+| $\mathbf{v}_A$ | – | Components of vector $\mathbf{v}$ expressed in frame $A$ |
+| $\mathbf{v}_B$ | – | Components of vector $\mathbf{v}$ expressed in frame $B$ |
+| $\alpha,\beta,\gamma$ | rad | Generic rotation angles (defined locally) |
+| $\lambda_\odot$ | rad | Apparent ecliptic longitude of the Sun (geocentric) |
+| $\varepsilon$ | rad | Obliquity of the ecliptic (Earth’s axial tilt) |
 | $\hat{\mathbf{s}}$ | – | Unit vector from Earth to Sun (geocentric) |
-| $\hat{\mathbf{m}}$ | – | Unit vector along Earth’s centered dipole axis (northward) |
-| $\psi(t)$ | rad | Dipole tilt angle (GSM), range approximately $\pm 34.5^\circ$ (Russell, 1971; Hapgood, 1992) |
-| $\mathbf{R}_x(\theta)$ | – | Right-handed rotation about $x$ by angle $\theta$ |
-| $\mathbf{R}_y(\theta)$ | – | Right-handed rotation about $y$ by angle $\theta$ |
-| $\mathbf{R}_z(\theta)$ | – | Right-handed rotation about $z$ by angle $\theta$ |
-| GEO | – | Geocentric geographic (Earth-fixed) frame |
-| GSE | – | Geocentric solar ecliptic frame |
-| GSM | – | Geocentric solar magnetospheric frame |
-| SM | – | Solar magnetic frame |
+| $\hat{\mathbf{m}}$ | – | Unit vector along the geomagnetic dipole axis (northward) |
+| $\psi$ | rad | Dipole tilt angle in GSM (Russell, 1971; Hapgood, 1992) |
+| $\mathrm{GMST}$ | rad | Greenwich mean sidereal time (Earth rotation angle) |
+| $\mathrm{JD}$ | day | Julian date |
+| $\mathrm{TT}$ | s | Terrestrial Time (used in some astronomical formulas) |
+| $\mathrm{UT1}$ | s | Universal Time (Earth rotation time) |
+| $\mathrm{UTC}$ | s | Coordinated Universal Time (repository input time) |
 
-### 1.2 Rotation convention and right-handedness
+### 1.2 Rotation matrix convention (active vs passive)
 
-We use **active rotations on components** via a matrix $\mathbf{R}_{A\leftarrow B}$ such that
+We use **passive** coordinate transformations: $\mathbf{R}_{A\to B}$ maps the **components** of a fixed geometric vector from basis $A$ to basis $B$:
 $$
-\mathbf{v}^{A}=\mathbf{R}_{A\leftarrow B}\,\mathbf{v}^{B}.
+\mathbf{v}_B = \mathbf{R}_{A\to B}\,\mathbf{v}_A.
 \tag{1}
 $$
-**Source:** Hapgood (1992), coordinate transform formalism (see Hapgood, 1992, equations defining rotation matrices and their composition).
+**Source:** Hapgood (1992), rotation-matrix usage for geophysical coordinate transforms (see Hapgood, 1992, rotation formalism; exact equation/table numbering should be checked against the published paper).
 
-All frames are **right-handed**:
+For orthonormal right-handed frames, $\mathbf{R}_{A\to B}$ is orthogonal:
 $$
-\hat{\mathbf{x}}_A \times \hat{\mathbf{y}}_A = \hat{\mathbf{z}}_A.
+\mathbf{R}_{A\to B}^{-1} = \mathbf{R}_{A\to B}^{\mathsf{T}}.
 \tag{2}
 $$
-**Source:** Russell (1971), frame definitions; Hapgood (1992), right-handed triads for geocentric solar-magnetospheric frames.
+**Source:** Hapgood (1992), orthonormal triad rotations.
 
-### 1.3 Elementary rotation matrices
+> **Implementation consequence.** Once $\mathbf{R}_{A\to B}$ is constructed from basis vectors, the inverse transform is obtained by transpose, which is numerically stable and avoids recomputing angles (Hapgood, 1992).
 
-Define the standard right-handed rotations (Hapgood, 1992, rotation-matrix conventions). For an angle $\theta$:
+---
+
+## 2. GEO (Geographic / Earth-fixed) frame definition
+
+### 2.1 Definition and physical meaning
+
+The **GEO** frame (also called geographic or Earth-fixed geocentric) is defined with origin at Earth’s center. Its axes are fixed to Earth’s rotation and conventional reference meridian (Hapgood, 1992):
+
+- $\hat{\mathbf{z}}_{\mathrm{GEO}}$ points along the Earth’s rotation axis toward the **north geographic pole**.
+- $\hat{\mathbf{x}}_{\mathrm{GEO}}$ lies in the equatorial plane and points toward the intersection of the equator with the **Greenwich meridian** (longitude $0^\circ$).
+- $\hat{\mathbf{y}}_{\mathrm{GEO}} = \hat{\mathbf{z}}_{\mathrm{GEO}}\times \hat{\mathbf{x}}_{\mathrm{GEO}}$ completes the right-handed triad.
+
+This is the natural frame for Earth-fixed quantities (ground magnetometers, geographic coordinates) and for IGRF evaluation when expressed in geocentric coordinates (Alken et al., 2021; Hapgood, 1992). In this repository, IGRF is evaluated in GEO and then rotated to GSM (see [IGRF Theory](./igrf.md)).
+
+### 2.2 Relation to inertial frames (conceptual)
+
+GEO is related to an inertial geocentric frame by a rotation about $\hat{\mathbf{z}}$ by the Earth rotation angle (sidereal time). Hapgood (1992) provides a consistent recipe for this step as part of the full chain to solar-magnetospheric frames.
+
+Because Tsyganenko-class modeling is typically tolerant of sub-arcminute errors in Earth orientation for magnetospheric-scale visualization, many pipelines approximate UT1 by UTC and neglect polar motion (Hapgood, 1992). If sub-kilometer accuracy at low altitude is required, Earth orientation parameters (EOP) must be included; that is outside the scope of this document (Hapgood, 1992).
+
+---
+
+## 3. GSE (Geocentric Solar Ecliptic) frame definition
+
+### 3.1 Definition
+
+The **GSE** frame is a Sun-referenced frame with origin at Earth’s center (Russell, 1971; Hapgood, 1992). It is defined by:
+
+- $\hat{\mathbf{x}}_{\mathrm{GSE}}$ points from Earth to the Sun (geocentric Sun direction).
+- $\hat{\mathbf{z}}_{\mathrm{GSE}}$ is normal to the ecliptic plane, pointing toward the **north ecliptic pole**.
+- $\hat{\mathbf{y}}_{\mathrm{GSE}} = \hat{\mathbf{z}}_{\mathrm{GSE}}\times \hat{\mathbf{x}}_{\mathrm{GSE}}$ completes the right-handed triad.
+
+This frame is convenient for solar wind and heliospheric context because the ecliptic plane is a natural reference for Earth’s orbit and the Sun direction is explicit (Hapgood, 1992).
+
+### 3.2 Constructing $\hat{\mathbf{x}}_{\mathrm{GSE}}$ from the Sun direction
+
+Let $\hat{\mathbf{s}}$ be the unit vector from Earth to Sun expressed in an inertial ecliptic frame. Then:
+$$
+\hat{\mathbf{x}}_{\mathrm{GSE}} = \hat{\mathbf{s}}.
+\tag{3}
+$$
+**Source:** Hapgood (1992), definition of GSE axis from Sun direction.
+
+The remaining axes follow from the ecliptic pole $\hat{\mathbf{z}}_{\mathrm{GSE}}$ and the cross product definition of $\hat{\mathbf{y}}_{\mathrm{GSE}}$ (Hapgood, 1992).
+
+> **Practical note.** In many implementations, one computes the Sun direction in a geocentric equatorial inertial frame and then rotates into ecliptic coordinates using the obliquity $\varepsilon$ (Hapgood, 1992). Section 8 summarizes the time-dependent quantities required.
+
+---
+
+## 4. GSM (Geocentric Solar Magnetospheric) frame definition
+
+### 4.1 Definition (Russell, 1971; Hapgood, 1992)
+
+The **GSM** frame is defined to align one axis with the Sun direction and another with the geomagnetic dipole in a way that is physically natural for magnetospheric current systems (Russell, 1971; Hapgood, 1992):
+
+- $\hat{\mathbf{x}}_{\mathrm{GSM}}$ points from Earth to Sun (same as GSE $x$).
+- $\hat{\mathbf{z}}_{\mathrm{GSM}}$ lies in the plane spanned by $\hat{\mathbf{x}}_{\mathrm{GSM}}$ and the dipole axis $\hat{\mathbf{m}}$, and is chosen to point northward (positive toward the northern magnetic hemisphere).
+- $\hat{\mathbf{y}}_{\mathrm{GSM}} = \hat{\mathbf{z}}_{\mathrm{GSM}}\times \hat{\mathbf{x}}_{\mathrm{GSM}}$ completes the right-handed triad.
+
+A constructive definition uses the dipole axis $\hat{\mathbf{m}}$ and Sun direction $\hat{\mathbf{s}}$ (both as unit vectors in a common intermediate frame, e.g., inertial or GEO at time $t$):
+$$
+\hat{\mathbf{x}}_{\mathrm{GSM}} = \hat{\mathbf{s}},
+\tag{4}
+$$
+$$
+\hat{\mathbf{y}}_{\mathrm{GSM}} = \frac{\hat{\mathbf{m}}\times \hat{\mathbf{s}}}{\|\hat{\mathbf{m}}\times \hat{\mathbf{s}}\|},
+\tag{5}
+$$
+$$
+\hat{\mathbf{z}}_{\mathrm{GSM}} = \hat{\mathbf{x}}_{\mathrm{GSM}}\times \hat{\mathbf{y}}_{\mathrm{GSM}}.
+\tag{6}
+$$
+**Source:** Russell (1971), GSM definition via Sun direction and dipole axis; Hapgood (1992), explicit triad construction.
+
+Equations (4)–(6) define an orthonormal right-handed basis provided $\hat{\mathbf{m}}$ is not parallel to $\hat{\mathbf{s}}$ (which does not occur for Earth’s dipole tilt range; Russell, 1971; Hapgood, 1992).
+
+### 4.2 Why GSM is the natural frame for magnetospheric physics
+
+GSM is “natural” for magnetospheric modeling because it aligns with the dominant symmetry-breaking directions that organize large-scale current systems (Russell, 1971; Tsyganenko, 1995; Hapgood, 1992):
+
+1. **Solar wind forcing direction.** The solar wind flow and IMF are naturally referenced to the Sun–Earth line. By setting $\hat{\mathbf{x}}_{\mathrm{GSM}}$ along the Sun direction, dayside/nightside asymmetries and magnetotail stretching are expressed primarily as variations along $x$ (Russell, 1971; Hapgood, 1992).
+
+2. **Dipole-controlled north–south structure.** Many magnetospheric structures (cusp location, tail current sheet warping, ring current asymmetry) depend on the orientation of the geomagnetic dipole relative to the Sun direction, i.e., the **dipole tilt** $\psi$ (Russell, 1971; Tsyganenko, 1995). GSM embeds this dependence directly in the $z$ axis definition (Eq. (6)).
+
+3. **Model formulation and parameter inputs.** Tsyganenko external field models (e.g., T96, TS04) are distributed and validated in GSM coordinates, and their input IMF components are typically interpreted in GSM (Tsyganenko, 1995; Tsyganenko & Sitnov, 2005). Using GSM avoids repeated frame conversions inside the model evaluation and reduces the risk of sign/axis convention errors.
+
+4. **Magnetopause and bow shock parameterizations.** Common magnetopause models (e.g., Shue et al., 1998) are often used with GSM-aligned solar wind parameters; while the surface itself is axisymmetric about the Sun line, the coupling to dipole tilt and IMF is most naturally expressed in GSM (Shue et al., 1998; Hapgood, 1992).
+
+For these reasons, this repository uses GSM as the primary computational frame, consistent with [`project_spec.md`](../../project_spec.md) and the theory documents [Tsyganenko Models](./tsyganenko_models.md) and [Field Line Tracing](./field_line_tracing.md).
+
+---
+
+## 5. SM (Solar Magnetic) frame definition
+
+### 5.1 Definition
+
+The **SM** (Solar Magnetic) frame is also Sun-referenced but uses the dipole axis as the $z$ axis (Russell, 1971; Hapgood, 1992):
+
+- $\hat{\mathbf{z}}_{\mathrm{SM}} = \hat{\mathbf{m}}$ (dipole axis, northward).
+- $\hat{\mathbf{y}}_{\mathrm{SM}}$ is perpendicular to both $\hat{\mathbf{z}}_{\mathrm{SM}}$ and the Sun direction $\hat{\mathbf{s}}$:
+$$
+\hat{\mathbf{y}}_{\mathrm{SM}} = \frac{\hat{\mathbf{z}}_{\mathrm{SM}}\times \hat{\mathbf{s}}}{\|\hat{\mathbf{z}}_{\mathrm{SM}}\times \hat{\mathbf{s}}\|}.
+\tag{7}
+$$
+- $\hat{\mathbf{x}}_{\mathrm{SM}} = \hat{\mathbf{y}}_{\mathrm{SM}}\times \hat{\mathbf{z}}_{\mathrm{SM}}$:
+$$
+\hat{\mathbf{x}}_{\mathrm{SM}} = \hat{\mathbf{y}}_{\mathrm{SM}}\times \hat{\mathbf{z}}_{\mathrm{SM}}.
+\tag{8}
+$$
+
+**Source:** Russell (1971), SM definition; Hapgood (1992), triad construction.
+
+### 5.2 Relationship between SM and GSM
+
+SM and GSM share the same $\hat{\mathbf{y}}$ axis direction by construction when both are built from $\hat{\mathbf{s}}$ and $\hat{\mathbf{m}}$ using right-handed cross products (compare Eq. (5) and Eq. (7)). The difference is that GSM uses $\hat{\mathbf{x}}$ along the Sun direction, whereas SM uses $\hat{\mathbf{z}}$ along the dipole axis. Consequently, SM and GSM are related by a **rotation about the common $y$ axis** by the dipole tilt angle $\psi$ (Russell, 1971; Hapgood, 1992). This is made explicit in Section 6.
+
+SM is useful when describing phenomena organized primarily by the dipole axis (e.g., auroral oval geometry in a dipole approximation), while GSM is preferred for solar-wind-driven magnetospheric structure (Russell, 1971; Hapgood, 1992; Tsyganenko, 1995).
+
+---
+
+## 6. Rotation matrices between frames (explicit $3\times 3$ matrices)
+
+### 6.1 Elementary rotations about coordinate axes
+
+We use the standard right-handed rotation matrices about the Cartesian axes. For an angle $\theta$ (radians), define (Hapgood, 1992; see Hapgood’s rotation formalism):
 
 Rotation about $x$:
 $$
@@ -76,9 +197,9 @@ $$
 0 & \cos\theta & -\sin\theta\\
 0 & \sin\theta & \cos\theta
 \end{bmatrix}.
-\tag{3}
+\tag{9}
 $$
-**Source:** Hapgood (1992), rotation matrix definitions (see Hapgood, 1992, equations for elementary rotations).
+**Source:** Hapgood (1992), rotation matrix definitions (exact equation/table number to be checked in the published paper).
 
 Rotation about $y$:
 $$
@@ -88,7 +209,7 @@ $$
 0 & 1 & 0\\
 -\sin\theta & 0 & \cos\theta
 \end{bmatrix}.
-\tag{4}
+\tag{10}
 $$
 **Source:** Hapgood (1992), rotation matrix definitions.
 
@@ -100,505 +221,303 @@ $$
 \sin\theta & \cos\theta & 0\\
 0 & 0 & 1
 \end{bmatrix}.
-\tag{5}
+\tag{11}
 $$
 **Source:** Hapgood (1992), rotation matrix definitions.
 
-These matrices are used as building blocks for the frame transforms below, consistent with Hapgood (1992).
+These matrices are used to express the compound rotations between GEO, GSE, GSM, and SM as products of elementary rotations, consistent with Hapgood (1992).
 
----
+> **Important (citation precision).** Hapgood (1992) provides specific recommended sequences and definitions for the angles (e.g., obliquity, Sun longitude, sidereal time) and tabulates the transforms. This document follows that structure, but the **exact table/equation numbers** must be verified against the published Hapgood (1992) paper when finalizing citations.
 
-## 2. GEO (Geocentric Geographic) frame definition
+### 6.2 Constructing a rotation matrix from basis vectors (triad method)
 
-### 2.1 Physical meaning
-
-The **GEO** frame is an Earth-fixed geocentric frame tied to Earth’s rotation axis and prime meridian. It is the natural frame for:
-- IGRF evaluation (internal field coefficients are defined in an Earth-fixed frame; Alken et al., 2021),
-- mapping to geographic latitude/longitude,
-- interfacing with ground-based indices and observatory data.
-
-Hapgood (1992) uses a geocentric Earth-fixed frame as the starting point for transformations to solar-wind-aligned frames.
-
-### 2.2 Axes
-
-Let GEO be defined by the orthonormal basis $(\hat{\mathbf{x}}_{\mathrm{GEO}},\hat{\mathbf{y}}_{\mathrm{GEO}},\hat{\mathbf{z}}_{\mathrm{GEO}})$:
-- $\hat{\mathbf{z}}_{\mathrm{GEO}}$ points along Earth’s rotation axis toward the North geographic pole.
-- $\hat{\mathbf{x}}_{\mathrm{GEO}}$ points from Earth center to the intersection of the equator and the Greenwich meridian (longitude $0^\circ$).
-- $\hat{\mathbf{y}}_{\mathrm{GEO}}=\hat{\mathbf{z}}_{\mathrm{GEO}}\times \hat{\mathbf{x}}_{\mathrm{GEO}}$ completes the right-handed triad.
-
-This is consistent with the Earth-fixed geocentric frame used in Hapgood (1992) for space-physics coordinate transforms.
-
-### 2.3 Time dependence
-
-GEO rotates with Earth. Therefore, any transform from GEO to an inertial or Sun-referenced frame depends on UT through the Earth rotation angle (Greenwich sidereal time in many formulations). Hapgood (1992) provides the standard approach for incorporating Earth rotation into the chain of transforms.
-
-> Limitation: This document does not include polar motion, nutation, or UT1–UTC corrections. Hapgood (1992) discusses the level of approximation typical in magnetospheric applications; for sub-arcminute accuracy, an EOP-aware pipeline is required.
-
----
-
-## 3. GSE (Geocentric Solar Ecliptic) frame definition
-
-### 3.1 Motivation
-
-The **GSE** frame is designed to align one axis with the Sun–Earth line and another with the ecliptic pole. It is widely used for solar wind and IMF data products and provides a convenient intermediate frame between Earth-fixed and magnetospheric frames (Hapgood, 1992).
-
-### 3.2 Axes
-
-Let $\hat{\mathbf{s}}(t)$ be the unit vector from Earth to Sun (geocentric). Then define:
-- $\hat{\mathbf{x}}_{\mathrm{GSE}} = \hat{\mathbf{s}}$ (points from Earth to Sun).
-- $\hat{\mathbf{z}}_{\mathrm{GSE}}$ points toward the north ecliptic pole (normal to the ecliptic plane).
-- $\hat{\mathbf{y}}_{\mathrm{GSE}} = \hat{\mathbf{z}}_{\mathrm{GSE}} \times \hat{\mathbf{x}}_{\mathrm{GSE}}$.
-
-This definition matches the standard in Hapgood (1992) (see Hapgood, 1992, table of coordinate systems and axis definitions).
-
-### 3.3 Constructing $\hat{\mathbf{s}}$ from solar ecliptic longitude
-
-Let $\lambda_\odot(t)$ be the apparent ecliptic longitude of the Sun (geocentric). In the **ecliptic** coordinate system (with $z$ along the ecliptic pole), the Sun direction is
+Given two right-handed orthonormal frames $A$ and $B$ with basis vectors expressed in a common underlying Euclidean space, the rotation matrix mapping components from $A$ to $B$ can be written using dot products of basis vectors (Hapgood, 1992). Let $\hat{\mathbf{e}}_{i,A}$ be the $i$-th unit basis vector of frame $A$ and similarly for $B$. Then:
 $$
-\hat{\mathbf{s}}_{\mathrm{ecl}}(t)=
-\begin{bmatrix}
-\cos\lambda_\odot(t)\\
-\sin\lambda_\odot(t)\\
-0
-\end{bmatrix}.
-\tag{6}
-$$
-**Source:** Hapgood (1992), solar direction in ecliptic coordinates (see Hapgood, 1992, equations for Sun vector construction from ecliptic longitude).
-
-To express $\hat{\mathbf{s}}$ in an equatorial-like frame, one rotates by the obliquity $\epsilon(t)$ (Hapgood, 1992). Using the elementary rotation about $x$:
-$$
-\hat{\mathbf{s}}_{\mathrm{eq}}(t)=\mathbf{R}_x(-\epsilon(t))\,\hat{\mathbf{s}}_{\mathrm{ecl}}(t).
-\tag{7}
-$$
-**Source:** Hapgood (1992), transformation between ecliptic and equatorial frames via obliquity rotation (see Hapgood, 1992, equations/tables for ecliptic-to-equatorial rotation).
-
-> Implementation note: Hapgood (1992) provides explicit formulae for $\lambda_\odot(t)$ and $\epsilon(t)$ as functions of time. This document does not reproduce numerical series coefficients; use Hapgood (1992) directly for the ephemeris approximation.
-
----
-
-## 4. GSM (Geocentric Solar Magnetospheric) frame definition
-
-### 4.1 Why GSM is the natural frame for magnetospheric physics
-
-The **GSM** frame is constructed to align:
-- $\hat{\mathbf{x}}$ with the Sun–Earth line (solar wind flow direction to first order),
-- $\hat{\mathbf{z}}$ with the projection of Earth’s magnetic dipole axis into the plane containing the Sun–Earth line,
-- $\hat{\mathbf{y}}$ completing the right-handed system.
-
-This choice is physically natural because many large-scale magnetospheric current systems and boundary shapes are organized by:
-1. **Solar wind forcing direction** (dayside compression, nightside tail stretching) along $\hat{\mathbf{x}}_{\mathrm{GSM}}$.
-2. **Dipole tilt** relative to the Sun line, which controls seasonal and diurnal asymmetries (Russell, 1971).
-3. The symmetry of the magnetotail and ring current is often approximately organized about the GSM $x$–$z$ plane (Russell, 1971; Hapgood, 1992).
-
-Tsyganenko external field models are formulated and distributed for evaluation in GSM coordinates (Tsyganenko, 1989; Tsyganenko, 1995; Tsyganenko & Sitnov, 2005), and magnetopause parameterizations commonly used with them (e.g., Shue et al., 1998) are naturally expressed in solar-wind-aligned coordinates consistent with GSM usage.
-
-### 4.2 Axes (geometric construction)
-
-Let:
-- $\hat{\mathbf{s}}(t)$ be the unit Sun direction (Earth to Sun).
-- $\hat{\mathbf{m}}(t)$ be the unit centered dipole axis (northward).
-
-Define GSM axes (Russell, 1971; Hapgood, 1992):
-$$
-\hat{\mathbf{x}}_{\mathrm{GSM}} = \hat{\mathbf{s}},
-\tag{8}
-$$
-$$
-\hat{\mathbf{y}}_{\mathrm{GSM}} = \frac{\hat{\mathbf{z}}_{\mathrm{GSE}}\times \hat{\mathbf{x}}_{\mathrm{GSM}}}{\|\hat{\mathbf{z}}_{\mathrm{GSE}}\times \hat{\mathbf{x}}_{\mathrm{GSM}}\|},
-\tag{9}
-$$
-$$
-\hat{\mathbf{z}}_{\mathrm{GSM}} = \hat{\mathbf{x}}_{\mathrm{GSM}}\times \hat{\mathbf{y}}_{\mathrm{GSM}}.
-\tag{10}
-$$
-**Source:** Hapgood (1992), definition of GSE and GSM axes and their cross-product construction (see Hapgood, 1992, table of coordinate systems and the construction procedure); Russell (1971), GSM definition and dipole tilt context.
-
-Equation (9) uses $\hat{\mathbf{z}}_{\mathrm{GSE}}$ (ecliptic pole) to define the $y$ axis so that GSM differs from GSE by a rotation about $\hat{\mathbf{x}}$ that aligns the $z$ axis with the dipole meridian plane (Hapgood, 1992).
-
-An equivalent and often more direct definition uses the dipole axis projection:
-$$
-\hat{\mathbf{z}}_{\mathrm{GSM}} = \frac{\hat{\mathbf{m}} - (\hat{\mathbf{m}}\cdot \hat{\mathbf{x}}_{\mathrm{GSM}})\hat{\mathbf{x}}_{\mathrm{GSM}}}{\left\|\hat{\mathbf{m}} - (\hat{\mathbf{m}}\cdot \hat{\mathbf{x}}_{\mathrm{GSM}})\hat{\mathbf{x}}_{\mathrm{GSM}}\right\|},
-\tag{11}
-$$
-$$
-\hat{\mathbf{y}}_{\mathrm{GSM}} = \hat{\mathbf{z}}_{\mathrm{GSM}}\times \hat{\mathbf{x}}_{\mathrm{GSM}}.
+\left[\mathbf{R}_{A\to B}\right]_{ij} = \hat{\mathbf{e}}_{i,B}\cdot \hat{\mathbf{e}}_{j,A},
+\quad i,j\in\{x,y,z\}.
 \tag{12}
 $$
-**Source:** Russell (1971), GSM plane defined by Sun line and dipole axis; Hapgood (1992), equivalent vector construction for GSM from Sun vector and dipole axis (see Hapgood, 1992, equations for GSM/SM construction).
+**Source:** Hapgood (1992), basis-vector method for rotation matrices.
 
-> Implementation note: Eqs. (11)–(12) are numerically robust if $\hat{\mathbf{m}}$ is not nearly parallel to $\hat{\mathbf{x}}_{\mathrm{GSM}}$. In practice the dipole axis is never exactly aligned with the Sun line, but near-equinox geometries can reduce the projection magnitude; double precision is recommended (see §9).
+Equation (12) is the most robust way to build $\mathbf{R}_{A\to B}$ once the unit vectors of each frame are known (e.g., from Eqs. (4)–(6) and (7)–(8)).
 
----
+### 6.3 GEO ↔ GSE rotation (Earth rotation + obliquity + Sun longitude)
 
-## 5. SM (Solar Magnetic) frame definition
+Hapgood (1992) expresses the transformation between Earth-fixed and Sun-ecliptic frames as a sequence involving:
+1. Earth rotation about $\hat{\mathbf{z}}$ by sidereal time (GEO ↔ inertial equatorial),
+2. rotation by obliquity $\varepsilon$ between equatorial and ecliptic planes,
+3. rotation by the Sun’s apparent ecliptic longitude $\lambda_\odot$ to align $x$ with the Sun direction.
 
-### 5.1 Motivation
-
-The **SM** frame is designed to align the $z$ axis with Earth’s dipole axis while keeping the $x$ axis in the plane defined by the Sun direction and the dipole axis. This is useful for describing phenomena organized by the dipole axis (e.g., auroral oval geometry, dipole-aligned current systems) while still referencing the Sun direction (Russell, 1971; Hapgood, 1992).
-
-### 5.2 Axes
-
-Let $\hat{\mathbf{m}}(t)$ be the unit dipole axis. Define:
+A commonly used composition consistent with Hapgood’s framework is:
 $$
-\hat{\mathbf{z}}_{\mathrm{SM}} = \hat{\mathbf{m}},
+\mathbf{R}_{\mathrm{GEO}\to\mathrm{GSE}}(t)
+=
+\mathbf{R}_z(\lambda_\odot(t))\,
+\mathbf{R}_x(\varepsilon(t))\,
+\mathbf{R}_z(\mathrm{GMST}(t)).
 \tag{13}
 $$
+**Source:** Hapgood (1992), GEO↔GSE transform sequence (table/equation number to be verified).
+
+In Eq. (13), $\mathrm{GMST}(t)$ is the Earth rotation angle mapping GEO to an inertial equatorial frame, $\varepsilon(t)$ is the obliquity of the ecliptic, and $\lambda_\odot(t)$ is the Sun’s apparent ecliptic longitude (Hapgood, 1992). Section 8 discusses how these time-dependent quantities are computed.
+
+The inverse is:
 $$
-\hat{\mathbf{y}}_{\mathrm{SM}} = \frac{\hat{\mathbf{z}}_{\mathrm{SM}}\times \hat{\mathbf{x}}_{\mathrm{GSM}}}{\|\hat{\mathbf{z}}_{\mathrm{SM}}\times \hat{\mathbf{x}}_{\mathrm{GSM}}\|},
+\mathbf{R}_{\mathrm{GSE}\to\mathrm{GEO}}(t)=\mathbf{R}_{\mathrm{GEO}\to\mathrm{GSE}}(t)^{\mathsf{T}}.
 \tag{14}
 $$
+**Source:** Hapgood (1992), orthogonality of rotation matrices.
+
+> **Limitation.** Equation (13) assumes a simplified Earth orientation model (no polar motion, UT1≈UTC). Hapgood (1992) discusses the accuracy implications and how to incorporate higher-fidelity Earth orientation if needed.
+
+### 6.4 GSE ↔ GSM rotation (rotation about GSE $x$ by dipole tilt in the $y$–$z$ plane)
+
+Because GSM and GSE share the same $\hat{\mathbf{x}}$ axis (Sun direction), the transformation between them is a rotation about the common $x$ axis by an angle that aligns the $z$ axis with the dipole-meridian plane (Russell, 1971; Hapgood, 1992). Let $\psi$ be the dipole tilt angle (defined precisely in Section 7). Then:
 $$
-\hat{\mathbf{x}}_{\mathrm{SM}} = \hat{\mathbf{y}}_{\mathrm{SM}}\times \hat{\mathbf{z}}_{\mathrm{SM}}.
+\mathbf{R}_{\mathrm{GSE}\to\mathrm{GSM}}(t) = \mathbf{R}_x(\psi(t)).
 \tag{15}
 $$
-**Source:** Hapgood (1992), SM axis definitions and construction; Russell (1971), SM/GSM relationship and dipole tilt usage.
+**Source:** Hapgood (1992), GSE↔GSM relation as an $x$-axis rotation; Russell (1971), GSM definition.
 
-This construction ensures that SM and GSM share the same $y$ axis direction when the dipole axis lies in the GSM $x$–$z$ plane, and that SM differs from GSM by a rotation about the common $y$ axis by the dipole tilt angle $\psi$ (Russell, 1971; Hapgood, 1992).
-
----
-
-## 6. Rotation matrices between frames (explicit 3×3 matrices)
-
-### 6.1 General construction from basis vectors
-
-Given two right-handed orthonormal frames $A$ and $B$, the rotation matrix mapping components from $B$ to $A$ can be written using dot products of basis vectors:
+And:
 $$
-\left[\mathbf{R}_{A\leftarrow B}\right]_{ij} = \hat{\mathbf{e}}_{i}^{A}\cdot \hat{\mathbf{e}}_{j}^{B},
-\quad i,j\in\{x,y,z\}.
+\mathbf{R}_{\mathrm{GSM}\to\mathrm{GSE}}(t) = \mathbf{R}_x(-\psi(t)) = \mathbf{R}_{\mathrm{GSE}\to\mathrm{GSM}}(t)^{\mathsf{T}}.
 \tag{16}
 $$
-**Source:** Hapgood (1992), rotation matrix elements as direction cosines (see Hapgood, 1992, equations defining transformation matrices via direction cosines).
+**Source:** Hapgood (1992), inverse rotation.
 
-Then
+> **Interpretation.** In this convention, positive $\psi$ corresponds to the northern dipole pole tilted **toward** the Sun (Russell, 1971; Hapgood, 1992). The sign must be verified against the implementation and the chosen definition of $\psi$ in Section 7.
+
+### 6.5 GSM ↔ SM rotation (rotation about the common $y$ axis)
+
+As noted in Section 5.2, GSM and SM share the same $y$ axis when constructed from $\hat{\mathbf{s}}$ and $\hat{\mathbf{m}}$ using right-handed cross products (Russell, 1971; Hapgood, 1992). The difference is whether $x$ (GSM) or $z$ (SM) is aligned with the Sun direction or dipole axis. The transform is a rotation about $y$ by $\psi$:
 $$
-\mathbf{v}^{A}=\mathbf{R}_{A\leftarrow B}\mathbf{v}^{B},
-\qquad
-\mathbf{R}_{B\leftarrow A}=\mathbf{R}_{A\leftarrow B}^{\mathsf{T}}.
+\mathbf{R}_{\mathrm{GSM}\to\mathrm{SM}}(t) = \mathbf{R}_y(\psi(t)).
 \tag{17}
 $$
-**Source:** Hapgood (1992), orthonormal rotation matrices and inverse via transpose.
+**Source:** Hapgood (1992), GSM↔SM relation; Russell (1971), SM/GSM geometry.
 
-This section provides explicit matrices for the commonly used transforms in magnetospheric modeling, with each matrix tied to Hapgood (1992) equation/table references.
-
-> Important: Hapgood (1992) presents a *chain* of rotations (e.g., GEO→GEI→GSE→GSM→SM) with explicit intermediate angles (sidereal time, obliquity, solar longitude, dipole orientation). The matrices below are written in a form suitable for implementation, but the numerical evaluation of the angles must follow Hapgood (1992).
-
-### 6.2 GEO → GSE
-
-Hapgood (1992) constructs GSE from an Earth-fixed frame by (i) rotating GEO into an inertial equatorial frame using Earth rotation, then (ii) rotating into the ecliptic frame using obliquity, then (iii) rotating so that $x$ points to the Sun (Hapgood, 1992, coordinate transform sequence and tables).
-
-Let:
-- $\theta_{\mathrm{GST}}(t)$ be the Greenwich sidereal angle (or Earth rotation angle used by Hapgood, 1992).
-- $\epsilon(t)$ be the obliquity of the ecliptic.
-- $\lambda_\odot(t)$ be the Sun’s ecliptic longitude.
-
-A standard decomposition consistent with Hapgood (1992) is:
+And:
 $$
-\mathbf{R}_{\mathrm{GSE}\leftarrow \mathrm{GEO}}(t)
-=
-\mathbf{R}_y\!\left(+\frac{\pi}{2}\right)\,
-\mathbf{R}_x\!\left(+\epsilon(t)\right)\,
-\mathbf{R}_z\!\left(+\theta_{\mathrm{GST}}(t)\right)\,
-\mathbf{R}_z\!\left(-\lambda_\odot(t)\right)\,
-\mathbf{R}_y\!\left(-\frac{\pi}{2}\right).
+\mathbf{R}_{\mathrm{SM}\to\mathrm{GSM}}(t) = \mathbf{R}_y(-\psi(t)).
 \tag{18}
 $$
-**Source:** Hapgood (1992), transformation chain between Earth-fixed, equatorial, ecliptic, and Sun-pointing frames (see Hapgood, 1992, table of rotations and the equations specifying the sequence).
+**Source:** Hapgood (1992), inverse rotation.
 
-**Element definition.** The matrix in Eq. (18) is a product of elementary rotations (Eqs. (3)–(5)). Each element is therefore a deterministic function of $\theta_{\mathrm{GST}}(t)$, $\epsilon(t)$, and $\lambda_\odot(t)$.
+> **Consistency check.** The sign convention in Eqs. (15)–(18) depends on the definition of $\psi$ (Section 7) and on whether $\psi$ is measured as a rotation from GSE to GSM or vice versa. Hapgood (1992) provides the canonical convention; implementations should validate by checking that the dipole axis has zero $y$ component in GSM (by definition) and that $\psi$ has the expected seasonal sign (Russell, 1971; Hapgood, 1992).
 
-> Limitation (explicit): The exact ordering and sign conventions for the intermediate angles must match Hapgood (1992) precisely. Different communities sometimes swap active/passive conventions. In this repository, correctness must be validated against a trusted reference implementation (see §10 Validation).
+### 6.6 Direct GEO → GSM and GEO → SM compositions
 
-Because Eq. (18) is a product of known 3×3 matrices, it is itself an explicit 3×3 matrix. For implementation, it is typically evaluated by computing the sines/cosines of the angles and performing the matrix multiplications in double precision.
-
-### 6.3 GSE → GSM (rotation about the Sun line)
-
-GSM differs from GSE by a rotation about the common $x$ axis (Sun direction) that brings the $z$ axis into the plane containing the dipole axis (Russell, 1971; Hapgood, 1992). Let $\psi(t)$ be the dipole tilt angle (defined precisely in §7). Then:
+Using the chain GEO→GSE→GSM:
 $$
-\mathbf{R}_{\mathrm{GSM}\leftarrow \mathrm{GSE}}(t)=\mathbf{R}_x\!\left(+\psi(t)\right).
+\mathbf{R}_{\mathrm{GEO}\to\mathrm{GSM}}(t)
+=
+\mathbf{R}_{\mathrm{GSE}\to\mathrm{GSM}}(t)\,
+\mathbf{R}_{\mathrm{GEO}\to\mathrm{GSE}}(t).
 \tag{19}
 $$
-**Source:** Hapgood (1992), GSE→GSM rotation about $x$ by the dipole tilt angle (see Hapgood, 1992, table of coordinate transformations and the equation defining the GSM rotation); Russell (1971), dipole tilt and GSM definition.
+**Source:** Hapgood (1992), composition of rotations.
 
-Expanding Eq. (19) using Eq. (3) gives the explicit 3×3 matrix:
+Similarly, GEO→SM can be written as:
 $$
-\mathbf{R}_{\mathrm{GSM}\leftarrow \mathrm{GSE}}(t)=
-\begin{bmatrix}
-1 & 0 & 0\\
-0 & \cos\psi(t) & -\sin\psi(t)\\
-0 & \sin\psi(t) & \cos\psi(t)
-\end{bmatrix}.
+\mathbf{R}_{\mathrm{GEO}\to\mathrm{SM}}(t)
+=
+\mathbf{R}_{\mathrm{GSM}\to\mathrm{SM}}(t)\,
+\mathbf{R}_{\mathrm{GEO}\to\mathrm{GSM}}(t).
 \tag{20}
 $$
-**Source:** Hapgood (1992), rotation about $x$; GSM defined by rotation from GSE using $\psi$.
+**Source:** Hapgood (1992), composition of rotations.
 
-### 6.4 GSM → SM (rotation about the $y$ axis)
-
-SM and GSM share the same $y$ axis by construction in the Hapgood/Russell convention, and differ by a rotation about $y$ that aligns $z$ with the dipole axis (Russell, 1971; Hapgood, 1992). Using the same tilt angle $\psi(t)$:
-$$
-\mathbf{R}_{\mathrm{SM}\leftarrow \mathrm{GSM}}(t)=\mathbf{R}_y\!\left(-\psi(t)\right).
-\tag{21}
-$$
-**Source:** Hapgood (1992), GSM↔SM relationship (see Hapgood, 1992, table of coordinate transformations); Russell (1971), SM definition relative to GSM.
-
-Expanding Eq. (21) using Eq. (4) yields:
-$$
-\mathbf{R}_{\mathrm{SM}\leftarrow \mathrm{GSM}}(t)=
-\begin{bmatrix}
-\cos\psi(t) & 0 & -\sin\psi(t)\\
-0 & 1 & 0\\
-\sin\psi(t) & 0 & \cos\psi(t)
-\end{bmatrix}.
-\tag{22}
-$$
-**Source:** Hapgood (1992), rotation about $y$; SM/GSM relation.
-
-### 6.5 GEO → GSM and GEO → SM (composition)
-
-Using composition (Hapgood, 1992), the direct transforms are:
-$$
-\mathbf{R}_{\mathrm{GSM}\leftarrow \mathrm{GEO}}(t)
-=
-\mathbf{R}_{\mathrm{GSM}\leftarrow \mathrm{GSE}}(t)\,
-\mathbf{R}_{\mathrm{GSE}\leftarrow \mathrm{GEO}}(t).
-\tag{23}
-$$
-**Source:** Hapgood (1992), composition of rotation matrices for chained coordinate transforms.
-
-Similarly,
-$$
-\mathbf{R}_{\mathrm{SM}\leftarrow \mathrm{GEO}}(t)
-=
-\mathbf{R}_{\mathrm{SM}\leftarrow \mathrm{GSM}}(t)\,
-\mathbf{R}_{\mathrm{GSM}\leftarrow \mathrm{GEO}}(t).
-\tag{24}
-$$
-**Source:** Hapgood (1992), composition rule.
-
-These are explicit 3×3 matrices once the angles and intermediate matrices are evaluated.
-
-### 6.6 Inverse transforms
-
-Because all transforms are pure rotations (orthonormal), the inverse is the transpose (Hapgood, 1992):
-$$
-\mathbf{R}_{\mathrm{GEO}\leftarrow \mathrm{GSM}}(t)=\mathbf{R}_{\mathrm{GSM}\leftarrow \mathrm{GEO}}(t)^{\mathsf{T}},
-\qquad
-\mathbf{R}_{\mathrm{GSE}\leftarrow \mathrm{GSM}}(t)=\mathbf{R}_{\mathrm{GSM}\leftarrow \mathrm{GSE}}(t)^{\mathsf{T}}.
-\tag{25}
-$$
-**Source:** Hapgood (1992), orthonormal rotation matrices.
+These compositions are the typical entry points for rotating IGRF (computed in GEO) into GSM for use with Tsyganenko external fields (see [IGRF Theory](./igrf.md) and [Tsyganenko Models](./tsyganenko_models.md)).
 
 ---
 
 ## 7. Dipole tilt angle $\psi$
 
-### 7.1 Definition and physical meaning
+### 7.1 Definition and geometric meaning
 
-The **dipole tilt angle** $\psi(t)$ is the angle between:
-- the Earth–Sun line (the GSM $x$ axis), and
-- the projection of the dipole axis into the plane containing the Sun line and the dipole axis (the GSM $x$–$z$ plane).
+The **dipole tilt angle** $\psi$ quantifies the orientation of the geomagnetic dipole axis relative to the Sun–Earth line in the GSM/GSE geometry (Russell, 1971; Hapgood, 1992). In the common convention used with Tsyganenko models, $\psi$ is the angle between:
+- the dipole axis projected into the plane containing the Sun direction and the dipole axis, and
+- the GSM $z$ axis (or equivalently the rotation needed to bring GSE into GSM about the $x$ axis).
 
-In the Russell (1971) and Hapgood (1992) convention, $\psi$ is the rotation angle about the Sun line that transforms GSE into GSM (Eq. (19)). Physically, $\psi$ quantifies the seasonal/diurnal tilt of Earth’s magnetic dipole relative to the solar wind direction, controlling north–south asymmetries in magnetospheric configuration (Russell, 1971).
-
-### 7.2 Computation from Sun vector and dipole axis
-
-Let:
-- $\hat{\mathbf{x}}_{\mathrm{GSE}}=\hat{\mathbf{s}}$ be the Sun direction,
-- $\hat{\mathbf{z}}_{\mathrm{GSE}}$ be the ecliptic pole direction,
-- $\hat{\mathbf{m}}$ be the dipole axis unit vector expressed in the same intermediate frame as $\hat{\mathbf{s}}$ (Hapgood, 1992).
-
-A robust vector definition of $\psi$ is obtained by comparing the dipole axis to the GSE $y$–$z$ plane after removing the component along $\hat{\mathbf{x}}$ (Hapgood, 1992; Russell, 1971). Define the dipole axis projected perpendicular to $\hat{\mathbf{x}}$:
+A robust definition uses the dipole axis expressed in **GSE** coordinates. Let $\hat{\mathbf{m}}_{\mathrm{GSE}}$ be the unit dipole axis in GSE. Because GSE $x$ is the Sun direction, the dipole tilt is the angle between $\hat{\mathbf{m}}_{\mathrm{GSE}}$ and the GSE $z$ axis in the $y$–$z$ plane (Hapgood, 1992; Russell, 1971). One convenient definition is:
 $$
-\hat{\mathbf{m}}_\perp
-=
-\hat{\mathbf{m}}-(\hat{\mathbf{m}}\cdot \hat{\mathbf{x}}_{\mathrm{GSE}})\,\hat{\mathbf{x}}_{\mathrm{GSE}}.
-\tag{26}
+\psi = \arctan2\!\left( \hat{m}_{y,\mathrm{GSE}}, \hat{m}_{z,\mathrm{GSE}} \right),
+\tag{21}
 $$
-**Source:** Hapgood (1992), GSM construction via projection of dipole axis onto plane perpendicular to Sun line; Russell (1971), GSM plane definition.
+where $\hat{m}_{y,\mathrm{GSE}}$ and $\hat{m}_{z,\mathrm{GSE}}$ are the $y$ and $z$ components of $\hat{\mathbf{m}}_{\mathrm{GSE}}$.
+**Source:** Hapgood (1992), dipole tilt definition in GSE/GSM geometry; Russell (1971), tilt concept.
 
-Define the unit vector
-$$
-\hat{\mathbf{z}}_{\mathrm{GSM}}=\frac{\hat{\mathbf{m}}_\perp}{\|\hat{\mathbf{m}}_\perp\|}.
-\tag{27}
-$$
-**Source:** Hapgood (1992), GSM $z$ axis definition.
+Equation (21) yields $\psi\in(-\pi,\pi]$ by the $\arctan2$ convention. For Earth, $\psi$ is bounded by the obliquity and dipole offset such that $|\psi|\lesssim 34.5^\circ$ (Russell, 1971; Hapgood, 1992). In radians, this corresponds to approximately $|\psi|\lesssim 0.60$ rad; the exact bound depends on the epoch dipole axis and the Sun declination (Hapgood, 1992; Alken et al., 2021).
 
-Then $\psi$ is the signed angle rotating $\hat{\mathbf{z}}_{\mathrm{GSE}}$ into $\hat{\mathbf{z}}_{\mathrm{GSM}}$ about $\hat{\mathbf{x}}$:
-$$
-\cos\psi = \hat{\mathbf{z}}_{\mathrm{GSE}}\cdot \hat{\mathbf{z}}_{\mathrm{GSM}},
-\tag{28}
-$$
-$$
-\sin\psi = \hat{\mathbf{x}}_{\mathrm{GSE}}\cdot\left(\hat{\mathbf{z}}_{\mathrm{GSE}}\times \hat{\mathbf{z}}_{\mathrm{GSM}}\right).
-\tag{29}
-$$
-**Source:** Hapgood (1992), signed rotation angle extraction from triad vectors (see Hapgood, 1992, equations for deriving rotation angles from vector products).
+> **Range statement (required).** The commonly quoted range is $\psi\in[-34.5^\circ, +34.5^\circ]$ (Russell, 1971; Hapgood, 1992). This is a physical/geometric bound; implementations should not clamp $\psi$ but should treat values outside this range as a diagnostic of a sign or axis error.
 
-Finally,
+### 7.2 Computing $\hat{\mathbf{m}}$ (dipole axis) from IGRF dipole coefficients
+
+The centered dipole axis direction is determined by the degree-1 Gauss coefficients $(g_1^0, g_1^1, h_1^1)$ (Alken et al., 2021). The exact mapping from coefficients to a unit vector depends on the IGRF sign conventions and coordinate definitions; this repository’s authoritative derivation is in [IGRF Theory](./igrf.md), which must be used to avoid sign mistakes.
+
+Conceptually, one obtains a dipole moment vector $\mathbf{M}$ in GEO coordinates and then normalizes:
 $$
-\psi = \mathrm{atan2}(\sin\psi,\cos\psi).
-\tag{30}
+\hat{\mathbf{m}}_{\mathrm{GEO}} = \frac{\mathbf{M}_{\mathrm{GEO}}}{\|\mathbf{M}_{\mathrm{GEO}}\|}.
+\tag{22}
 $$
-**Source:** Hapgood (1992), angle reconstruction from sine/cosine; standard numerical practice.
+**Source:** Alken et al. (2021), IGRF dipole coefficients; Hapgood (1992), use of dipole axis in coordinate transforms.
 
-### 7.3 Range and the ±34.5° statement
+Then rotate into GSE:
+$$
+\hat{\mathbf{m}}_{\mathrm{GSE}}(t) = \mathbf{R}_{\mathrm{GEO}\to\mathrm{GSE}}(t)\,\hat{\mathbf{m}}_{\mathrm{GEO}}(t).
+\tag{23}
+$$
+**Source:** Hapgood (1992), rotation of vectors between frames.
 
-The dipole tilt varies over the year and over the day due to Earth’s axial tilt and the offset between geographic and geomagnetic axes. In the Russell (1971) convention, the maximum magnitude is often quoted as approximately $\pm 34.5^\circ$ (Russell, 1971; Hapgood, 1992). This value reflects the combination of Earth’s obliquity and the dipole axis offset from the rotation axis.
+Finally compute $\psi$ via Eq. (21).
 
-> Limitation (explicit): The exact maximum depends on the dipole axis definition (centered dipole from IGRF epoch) and the epoch used. Russell (1971) provides the canonical discussion; Hapgood (1992) provides the computational recipe. This document does not assert a more precise bound without computing it from a specific epoch’s dipole axis (Alken et al., 2021).
+### 7.3 Alternative computation via GSM basis construction (triad consistency)
+
+An equivalent approach is to construct the GSM basis directly from $\hat{\mathbf{s}}$ and $\hat{\mathbf{m}}$ using Eqs. (4)–(6), then infer $\psi$ as the rotation angle about $x$ that maps GSE $z$ to GSM $z$ (Hapgood, 1992). This is useful as an internal consistency check: the computed $\psi$ should satisfy Eq. (15) when applied to the GSE basis.
 
 ---
 
 ## 8. Time-dependent quantities
 
-### 8.1 Sun direction and ecliptic longitude
+### 8.1 Sun direction and apparent ecliptic longitude $\lambda_\odot(t)$
 
-The Sun direction $\hat{\mathbf{s}}(t)$ is time dependent through Earth’s orbital motion. Hapgood (1992) provides a practical approximation for:
-- the Sun’s ecliptic longitude $\lambda_\odot(t)$,
-- the obliquity $\epsilon(t)$,
-- and the conversion to a geocentric equatorial direction (Eqs. (6)–(7)).
+The Sun direction $\hat{\mathbf{s}}(t)$ is required to define GSE and GSM/SM (Hapgood, 1992). Hapgood (1992) provides a practical algorithm for computing the Sun’s apparent ecliptic longitude $\lambda_\odot(t)$ from time (Julian date) with sufficient accuracy for geospace coordinate transforms.
 
-In many magnetospheric applications, the required accuracy is at the level of arcminutes to tenths of a degree, which Hapgood (1992) targets. For higher precision, a modern ephemeris should be used, but must be validated against Hapgood’s conventions to avoid sign/axis mismatches.
+In the Hapgood framework, one computes:
+1. Julian date $\mathrm{JD}(t)$ from UTC,
+2. a time argument (e.g., centuries since J2000) for solar ephemeris,
+3. the Sun’s mean longitude and anomaly,
+4. the apparent ecliptic longitude $\lambda_\odot$ (including aberration/nutation terms as specified by Hapgood).
 
-### 8.2 Earth rotation (UT dependence)
+This document does not reproduce the numerical constants because they must be taken from Hapgood (1992) to avoid transcription errors. The implementation should cite Hapgood (1992) for the exact formulae and constants.
 
-The transform from GEO (Earth-fixed) to any Sun-referenced frame depends on Earth rotation through a sidereal angle $\theta_{\mathrm{GST}}(t)$ (Hapgood, 1992). This introduces diurnal variation in the relationship between geographic coordinates and the Sun line.
+> **Repository policy note.** If the code uses an external astronomy library, it must be listed in `requirements.txt` and validated. If it uses an in-repo implementation, the constants must be sourced directly from Hapgood (1992) (with equation numbers) and tested against reference values (see Section 10, Validation).
 
-> Implementation note: If the repository uses UTC timestamps, the difference between UT1 and UTC is typically small (sub-second) but can matter for high-precision transforms. Hapgood (1992) describes the conventional approach; if UT1 is required, incorporate EOP corrections.
+### 8.2 Obliquity of the ecliptic $\varepsilon(t)$
 
-### 8.3 Dipole axis precession and secular variation
+The obliquity $\varepsilon$ is the angle between Earth’s equatorial plane and the ecliptic plane (Hapgood, 1992). Hapgood (1992) provides a time-dependent approximation $\varepsilon(t)$ suitable for coordinate transforms. For many magnetospheric applications, treating $\varepsilon$ as constant at its J2000 value introduces negligible error compared to other uncertainties, but Hapgood’s recommended time dependence is straightforward and should be used when available (Hapgood, 1992).
 
-The dipole axis $\hat{\mathbf{m}}(t)$ is not constant over years to decades due to secular variation of Earth’s internal field (Alken et al., 2021). In a centered-dipole approximation, $\hat{\mathbf{m}}(t)$ can be derived from the degree-1 Gauss coefficients $(g_1^0,g_1^1,h_1^1)$ at time $t$ (Alken et al., 2021). This repository’s IGRF module is responsible for loading those coefficients and providing the dipole axis consistently with the chosen epoch (see `docs/theory/igrf.md`).
+### 8.3 Earth rotation angle: GMST(t) and UT1 vs UTC
 
-> Limitation (explicit): This document does not reproduce the formula mapping $(g_1^0,g_1^1,h_1^1)$ to a unit vector because the sign conventions and normalization must match the IGRF reference implementation (Alken et al., 2021). Users should consult Alken et al. (2021) and the IAGA reference code for the authoritative mapping.
+The GEO frame is Earth-fixed; to relate it to inertial/ecliptic frames one needs Earth rotation, typically via Greenwich mean sidereal time $\mathrm{GMST}(t)$ (Hapgood, 1992). Hapgood (1992) provides a formula for GMST as a function of UT1 (or approximated by UTC). The difference UT1−UTC is typically below 1 s and is often neglected in magnetospheric modeling pipelines, but Hapgood (1992) discusses the implications.
+
+**Limitation.** If the application requires high-precision mapping of ground locations or low-altitude trajectories, UT1 and polar motion must be included using IERS Earth orientation parameters; this is beyond the scope of this repository’s baseline (Hapgood, 1992).
+
+### 8.4 Dipole axis precession / secular variation
+
+The dipole axis $\hat{\mathbf{m}}(t)$ changes slowly over years due to secular variation of the geomagnetic field (Alken et al., 2021). In practice:
+- For short simulations (minutes to days), $\hat{\mathbf{m}}$ can be treated as constant at the epoch value.
+- For long time series (years), $\hat{\mathbf{m}}(t)$ should be computed from IGRF coefficients at time $t$ (Alken et al., 2021), then used in Eq. (23) and Eq. (21) to compute $\psi(t)$.
+
+This is consistent with the IGRF time interpolation described in [IGRF Theory](./igrf.md) and with Hapgood’s time-dependent transform framework (Hapgood, 1992).
 
 ---
 
-## 9. Implementation notes (GPU-oriented)
+## 9. Implementation notes (composition, numerical precision, and pitfalls)
 
-### 9.1 Rotation composition strategy
+### 9.1 Rotation composition order
 
-For performance and correctness, compute a single composite matrix per timestamp:
-- $\mathbf{R}_{\mathrm{GSM}\leftarrow \mathrm{GEO}}(t)$ for transforming positions and fields into GSM,
-- and its transpose for the inverse.
-
-Use Eq. (23) to compose:
-1. $\mathbf{R}_{\mathrm{GSE}\leftarrow \mathrm{GEO}}(t)$ from Hapgood’s time-dependent angles,
-2. $\mathbf{R}_{\mathrm{GSM}\leftarrow \mathrm{GSE}}(t)$ from $\psi(t)$,
-3. multiply to obtain $\mathbf{R}_{\mathrm{GSM}\leftarrow \mathrm{GEO}}(t)$.
-
-This avoids repeated trig and repeated matrix products inside inner loops (e.g., field evaluation at many points).
-
-**Source:** Hapgood (1992), matrix composition for coordinate transforms.
-
-### 9.2 Numerical precision and orthonormality
-
-Use `float64` for:
-- trigonometric evaluation of angles,
-- matrix multiplication,
-- vector normalization in Eqs. (26)–(27).
-
-This is important because:
-- $\hat{\mathbf{m}}_\perp$ can be small near geometries where $\hat{\mathbf{m}}$ is close to $\hat{\mathbf{x}}$ (projection subtraction in Eq. (26)),
-- repeated composition can accumulate roundoff error.
-
-After constructing a rotation matrix $\mathbf{R}$ from cross products and normalizations, it is good practice to verify orthonormality:
+Rotation matrices must be composed in the correct order. With the convention in Eq. (1), if we apply GEO→GSE then GSE→GSM, the combined transform is:
 $$
-\mathbf{R}\mathbf{R}^{\mathsf{T}} \approx \mathbf{I},
-\qquad
-\det(\mathbf{R}) \approx +1.
-\tag{31}
+\mathbf{v}_{\mathrm{GSM}} =
+\mathbf{R}_{\mathrm{GSE}\to\mathrm{GSM}}\,
+\mathbf{R}_{\mathrm{GEO}\to\mathrm{GSE}}\,
+\mathbf{v}_{\mathrm{GEO}},
+\tag{24}
 $$
-**Source:** Hapgood (1992), rotations as orthonormal matrices; standard numerical linear algebra property of rotation matrices.
+which is Eq. (19) applied to a vector.
+**Source:** Hapgood (1992), composition of coordinate transforms.
 
-If small deviations occur due to floating-point error, a lightweight re-orthonormalization (e.g., Gram–Schmidt on the basis vectors) may be applied, but must be validated to preserve the intended axis definitions (Hapgood, 1992).
+A common error is reversing multiplication order or mixing active/passive conventions. The repository should enforce a single convention and test it (see Validation).
 
-### 9.3 Transforming magnetic field vectors
+### 9.2 Orthonormalization and numerical stability
 
-Because these are pure rotations (no scaling), the same matrix applies to positions and vectors:
+When constructing GSM/SM bases from cross products (Eqs. (5)–(6) and (7)–(8)), numerical errors can accumulate if $\hat{\mathbf{m}}$ and $\hat{\mathbf{s}}$ are nearly parallel. For Earth this is not extreme, but robust code should:
+1. Normalize $\hat{\mathbf{s}}$ and $\hat{\mathbf{m}}$ explicitly.
+2. Compute $\hat{\mathbf{y}}$ via cross product and normalize.
+3. Compute $\hat{\mathbf{z}}$ (or $\hat{\mathbf{x}}$) via cross product of the already-normalized axes.
+4. Optionally re-orthonormalize using a Gram–Schmidt step if strict orthogonality is required (Hapgood, 1992).
+
+Because the simulation uses double precision (`float64`) for scientific accuracy (see AGENT.md and [`project_spec.md`](../../project_spec.md)), the orthogonality error should be near machine precision for typical inputs.
+
+### 9.3 Precision requirements and GPU considerations
+
+- Use `float64` for all angle computations and rotation matrices to avoid accumulating errors when chaining transforms (Hapgood, 1992).
+- When applying rotations to large arrays on GPU (PyTorch), compute the rotation matrix on CPU in `float64`, transfer to GPU once per time step, and apply as a batched matrix multiply.
+- Avoid repeated trig evaluations inside per-point kernels; compute $\sin$/$\cos$ once per time step for each required angle (Hapgood, 1992).
+
+These practices are consistent with the GPU strategy described in AGENT.md and with the need for consistent frame handling in [Field Line Tracing](./field_line_tracing.md).
+
+### 9.4 Sign conventions and sanity checks
+
+Because multiple communities use slightly different sign conventions for tilt and for the dipole axis definition, the implementation should include sanity checks derived from definitions (Russell, 1971; Hapgood, 1992):
+
+1. **GSM $y$ component of dipole axis is zero.** By definition, $\hat{\mathbf{m}}$ lies in the GSM $x$–$z$ plane, so:
 $$
-\mathbf{B}^{A}=\mathbf{R}_{A\leftarrow B}\mathbf{B}^{B}.
-\tag{32}
+\left(\hat{\mathbf{m}}_{\mathrm{GSM}}\right)_y = 0.
+\tag{25}
 $$
-**Source:** Hapgood (1992), vector transformation under rotation.
+**Source:** Russell (1971), GSM plane definition; Hapgood (1992), GSM construction.
 
-This is essential when:
-- IGRF is computed in GEO and rotated into GSM for summation with external fields (Alken et al., 2021; Tsyganenko, 1995),
-- IMF data provided in GSE must be rotated into GSM for Tsyganenko model inputs (Hapgood, 1992).
+2. **GSE and GSM share the Sun direction.**
+$$
+\hat{\mathbf{x}}_{\mathrm{GSE}} = \hat{\mathbf{x}}_{\mathrm{GSM}} = \hat{\mathbf{s}}.
+\tag{26}
+$$
+**Source:** Russell (1971); Hapgood (1992).
 
-### 9.4 Minimal runnable snippet (matrix application)
-
-The following snippet illustrates the repository’s intended algebra (not a full ephemeris implementation):
-
-```python
-import numpy as np
-
-def apply_rotation(R, v):
-    # v: (..., 3)
-    return np.einsum("ij,...j->...i", R, v)
-
-# Example: rotate a vector by a known tilt psi about x (GSE->GSM)
-psi = 0.2  # rad (example only)
-R_gsm_gse = np.array([
-    [1.0, 0.0, 0.0],
-    [0.0, np.cos(psi), -np.sin(psi)],
-    [0.0, np.sin(psi),  np.cos(psi)],
-], dtype=np.float64)
-
-v_gse = np.array([0.0, 1.0, 0.0], dtype=np.float64)
-v_gsm = apply_rotation(R_gsm_gse, v_gse)
-print(v_gsm)
-```
-
-**Validation intent:** This snippet can be used to sanity-check sign conventions against Hapgood (1992) by comparing with a trusted GEOPACK implementation for a known timestamp.
+3. **Tilt sign seasonal behavior.** Around northern summer, the northern dipole pole is tilted toward the Sun for part of the day; the sign pattern of $\psi(t)$ should match Russell (1971) and Hapgood (1992) qualitative descriptions. This is best validated numerically against a reference implementation (e.g., GEOPACK) rather than by intuition.
 
 ---
 
 ## 10. Validation
 
-### 10.1 What to validate (scientific correctness)
+### 10.1 What to verify
 
-Coordinate transforms are a common source of sign and axis errors that can silently corrupt magnetospheric modeling. Validation should include:
+A coordinate transform implementation consistent with this theory should satisfy:
 
-1. **Orthonormality checks** for each computed rotation matrix (Eq. (31)).
-2. **Round-trip consistency**:
-   $$
-   \mathbf{v}^{B} \approx \mathbf{R}_{B\leftarrow A}\mathbf{R}_{A\leftarrow B}\mathbf{v}^{B}.
-   \tag{33}
-   $$
-   **Source:** Hapgood (1992), inverse via transpose and composition identity.
-3. **Cross-check against a reference implementation**:
-   - GEOPACK (as distributed with Tsyganenko models) is the de facto standard in the Tsyganenko community.
-   - Hapgood (1992) provides the published algorithmic reference.
-   Compare $\mathbf{R}_{\mathrm{GSM}\leftarrow \mathrm{GEO}}(t)$ and $\psi(t)$ for several timestamps spanning solstices/equinoxes.
+1. **Orthogonality:** $\mathbf{R}\mathbf{R}^{\mathsf{T}} \approx \mathbf{I}$ for each transform matrix (Hapgood, 1992).
+2. **Inverse consistency:** $\mathbf{R}_{A\to B}^{\mathsf{T}}$ equals $\mathbf{R}_{B\to A}$ within numerical tolerance (Hapgood, 1992).
+3. **Triad consistency:** GSM and SM bases constructed from $\hat{\mathbf{s}}$ and $\hat{\mathbf{m}}$ are right-handed and orthonormal (Russell, 1971; Hapgood, 1992).
+4. **Dipole-plane property:** Eq. (25) holds when rotating $\hat{\mathbf{m}}$ into GSM (Russell, 1971).
+5. **Cross-check against reference software:** Compare $\psi(t)$ and $\mathbf{R}_{\mathrm{GEO}\to\mathrm{GSM}}(t)$ against a trusted reference such as GEOPACK for several dates spanning seasons and solar cycle epochs (Hapgood, 1992; Tsyganenko, 1995). (This repository should document the chosen reference in the verification report.)
 
-> Repository constraint: This document does not invent a GEOPACK API. If the repository includes a GEOPACK wrapper, use it; otherwise, validation should be performed by an external script that calls the authoritative Fortran code and compares outputs.
+### 10.2 How to verify in this repository
 
-### 10.2 Physics-level validation signals
-
-Even if matrices pass algebraic checks, physics-level sanity checks are valuable:
-
-- At equinox-like conditions where $\psi\approx 0$, GSM and GSE should be nearly aligned (Eq. (20) becomes near-identity).
-- At solstice-like conditions, $\psi$ should approach its extrema (Russell, 1971; Hapgood, 1992).
-- For a fixed geographic location, the GSM coordinates should vary diurnally due to Earth rotation (Hapgood, 1992).
-
-These checks should be documented in a verification report once the code in `src/coords/` is implemented.
+- See the verification report: [Verification](../verification/coordinates_verification.md) (forthcoming).
+- The verification should include:
+  - a small set of timestamps (equinox/solstice, multiple UTs),
+  - computed $\psi$ values and rotation matrices,
+  - comparison to a reference (GEOPACK or published Hapgood test cases, if provided),
+  - tolerances justified by floating-point precision and by the reference’s stated accuracy.
 
 ---
 
-## 11. Limitations and scope boundaries
+## 11. Bibliography
 
-1. **Earth orientation precision.** We do not include nutation, precession beyond the dipole axis secular variation, polar motion, or UT1 corrections unless an EOP pipeline is added. Hapgood (1992) describes the standard approximations used in space physics.
-2. **Dipole axis definition.** Using a centered dipole axis derived from IGRF is standard, but different choices (eccentric dipole, quasi-dipole coordinates) exist and are not covered here (Alken et al., 2021 provides the internal field model; coordinate systems beyond GSM/SM are out of scope).
-3. **Ephemeris accuracy.** Hapgood (1992) provides an approximate solar position algorithm adequate for many magnetospheric applications. For high-precision pointing, use a modern ephemeris and validate against Hapgood’s frame conventions.
+- **Hapgood, M. A. (1992).** *Space physics coordinate transformations: A user guide.* Space Science Reviews, 61, 1–??. (Primary source for rotation sequences, time-dependent angles, and recommended conventions.)
+- **Russell, C. T. (1971).** *Geophysical coordinate transformations.* Cosmic Electrodynamics, 2, 184–196. (Original definitions and physical motivation for GSE/GSM/SM.)
+- **Alken, P., et al. (2021).** *International Geomagnetic Reference Field: the thirteenth generation.* Earth, Planets and Space, 73, 49. (Dipole axis from IGRF coefficients; internal field context.)
+- **Shue, J.-H., et al. (1998).** *Magnetopause location under extreme solar wind conditions.* J. Geophys. Res., 103(A8), 17691–17700. (Common magnetopause parameterization used with GSM.)
+- **Tsyganenko, N. A. (1995).** *Modeling the Earth's magnetospheric magnetic field confined within a realistic magnetopause.* J. Geophys. Res., 100(A4), 5599–5612. (External model formulated in GSM; uses $\psi$.)
+- **Tsyganenko, N. A., & Sitnov, M. I. (2005).** *Modeling the dynamics of the inner magnetosphere during strong geomagnetic storms.* J. Geophys. Res., 110, A03208. (Modern Tsyganenko-class models; GSM usage.)
 
 ---
 
-## 12. Bibliography
+## Related Documents
 
-- **Hapgood, M. A. (1992).** *Space physics coordinate transformations: A user guide.* Space Science Reviews, 61, 1–? (requested citation: Space Sci Rev 61:1). (Primary source for rotation matrices, transform chains, and computational recipes used here.)
-- **Russell, C. T. (1971).** *Geophysical coordinate transformations.* Cosmic Electrodynamics, 2, 184–196. (Primary source for GSM/SM definitions and dipole tilt concept.)
-- **Alken, P., et al. (2021).** *International Geomagnetic Reference Field: the thirteenth generation.* Earth, Planets and Space, 73, 49. (Source for internal field model and dipole axis secular variation context.)
-- **Shue, J.-H., et al. (1998).** *Magnetopause location under extreme solar wind conditions.* Journal of Geophysical Research, 103(A8), 17691–17700. (Common magnetopause model used with Tsyganenko models; relevant to GSM usage.)
-- **Tsyganenko, N. A. (1989).** *A magnetospheric magnetic field model with a warped tail current sheet.* Planetary and Space Science, 37(1), 5–20. (External field modeling context; GSM usage.)
-- **Tsyganenko, N. A. (1995).** *Modeling the Earth's magnetospheric magnetic field confined within a realistic magnetopause.* Journal of Geophysical Research, 100(A4), 5599–5612. (T96 model; GSM as working frame.)
-- **Tsyganenko, N. A., & Sitnov, M. I. (2005).** *Modeling the dynamics of the inner magnetosphere during strong geomagnetic storms.* Journal of Geophysical Research, 110, A03208. (TS04 model family; GSM usage.)
+**This document references:**
+- [`project_spec.md`](../../project_spec.md)
+- [IGRF Theory](./igrf.md)
+- [Tsyganenko Models](./tsyganenko_models.md)
+- [Field Line Tracing](./field_line_tracing.md)
+- [Verification](../verification/coordinates_verification.md) (forthcoming)
+- [Coordinate Transforms Implementation](../impl/coordinates.md) (forthcoming)
+
+**Documents that depend on this one (current or expected):**
+- [IGRF Theory](./igrf.md) (uses GEO→GSM rotation)
+- [Tsyganenko Models](./tsyganenko_models.md) (uses GSM definition and $\psi$)
+- [Field Line Tracing](./field_line_tracing.md) (assumes GSM frame conventions)
+- `src/coords/` module documentation and tests (expected to cite this theory doc)
+- [Verification](../verification/coords_dipole_tilt_verification.md) (listed in docs index; may be superseded by coordinates_verification.md)

@@ -1,34 +1,43 @@
-# Documentation
+# Documentation Overview
 
-This `docs/` tree provides research-grade documentation for the GPU-accelerated Tsyganenko magnetospheric field simulation. The documentation is organized into **theory** (physics and mathematics), **implementation** (how the repository realizes the theory in code and on GPU), **verification** (evidence of correctness and reproducibility), and **architecture** (design decisions and ADRs). All Markdown documents are intended to be served as MathJax-friendly web pages.
+This `docs/` tree provides research-grade documentation for the GPU-accelerated Tsyganenko magnetospheric field simulation. The documentation is organized into (i) **theory white papers** that define the mathematical and physical formulations, (ii) **implementation white papers** that describe how those formulations are realized in code (including GPU/CPU strategy), (iii) **verification reports** that demonstrate correctness against reference data and invariants, and (iv) **architecture decision records (ADRs)** that capture key engineering decisions and constraints. The overall project scope and requirements are defined in [`project_spec.md`](../project_spec.md).
 
 ## Sections
 
-- **Theory** — governing equations, coordinate conventions (GSM primary), and model formulations.  
-  See: [`docs/theory/index.md`](./theory/index.md)
+- **[Theory White Papers](./theory/index.md)**  
+  Mathematical formulations and physical assumptions (GSM primary; units and conventions).
 
-- **Implementation** — module interfaces, GPU/CPU backend strategy, and numerical/engineering details.  
-  See: [`docs/impl/index.md`](./impl/index.md)
+- **[Implementation White Papers](./impl/index.md)**  
+  Code-level design notes, GPU acceleration strategy, and module interfaces.
 
-- **Verification** — test reports, reference comparisons, and validation procedures.  
-  See: [`docs/verification/index.md`](./verification/index.md)
+- **[Verification Reports](./verification/index.md)**  
+  Reproducible correctness checks and links to test artifacts.
 
-- **Architecture** — architectural decision records (ADRs) and design rationale.  
-  See: [`docs/architecture/index.md`](./architecture/index.md)
+- **[Architecture & Decisions](./architecture/index.md)**  
+  ADRs and decision logs documenting major engineering choices.
 
-- **References** — shared citation and bibliography resources used across documents.  
-  See: [`docs/references.md`](./references.md) and [`docs/latex/references.bib`](./latex/references.bib)
+- **[References](./references.md)**  
+  Centralized citation list used across the documentation set.
 
-## How to use this documentation
+## How to navigate
 
-1. Start with **Theory** to understand the mathematical objects being computed.
-2. Read **Implementation** to see how those objects are represented and evaluated efficiently (including GPU constraints).
-3. Consult **Verification** to confirm numerical correctness and to reproduce checks locally.
-4. Use **Architecture** to understand why the system is structured the way it is and what tradeoffs were made.
+1. Start with the high-level context in [`project_spec.md`](../project_spec.md).
+2. For any subsystem, read the relevant theory paper(s) first: [`docs/theory/`](./theory/index.md).
+3. Then read the implementation notes: [`docs/impl/`](./impl/index.md).
+4. Finally, consult the verification report(s): [`docs/verification/`](./verification/index.md).
 
----
+## Related Documents
 
-## Navigation
+**Referenced by this overview**
+- [Project Specification](../project_spec.md)
+- [Theory White Papers](./theory/index.md)
+- [Implementation White Papers](./impl/index.md)
+- [Verification Reports](./verification/index.md)
+- [Architecture & Decisions](./architecture/index.md)
+- [References](./references.md)
 
-- Repository root spec: [`project_spec.md`](../project_spec.md)
-- Agent conventions: [`AGENT.md`](../AGENT.md)
+**Documents that depend on this overview**
+- [Theory Index](./theory/index.md)
+- [Implementation Index](./impl/index.md)
+- [Verification Index](./verification/index.md)
+- [Architecture Index](./architecture/index.md)

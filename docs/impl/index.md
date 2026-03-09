@@ -1,18 +1,33 @@
-# Implementation White Papers
+# Implementation White Papers (Index)
 
-This section documents **how the theory is realized in code** in this repository: data flow, module boundaries, GPU/CPU backend strategy (PyTorch/ROCm with CPU fallback), numerical stability considerations, and interfaces between components (e.g., coordinate transforms → field evaluation → tracer → server → web client). These papers are intended to be read alongside the corresponding theory documents in [`docs/theory/`](../theory/index.md) and the verification reports in [`docs/verification/`](../verification/index.md).
+This section contains **implementation-oriented white papers** describing how the repository realizes the theory in code, with emphasis on GPU acceleration (PyTorch/ROCm), numerical stability, and interfaces between modules. These documents are meant to bridge the gap between the mathematical formulations in [`docs/theory/`](../theory/index.md) and the empirical correctness checks in [`docs/verification/`](../verification/index.md). High-level architectural intent and constraints are defined in [`project_spec.md`](../../project_spec.md).
 
-## White papers (implementation)
+## Implementation white papers (4)
 
-1. [`README.md`](./README.md) — Implementation documentation conventions and how to map papers to `src/` modules.
-2. [`_template.md`](./_template.md) — Required structure for implementation papers (assumptions, API contracts, validation steps).
-3. [`backend_abstraction.md`](./backend_abstraction.md) — Backend selection and array/tensor dispatch patterns (NumPy vs PyTorch GPU) used across compute modules.
-4. [`gpu_execution_model.md`](./gpu_execution_model.md) — GPU execution strategy (batching/chunking, float64 policy, transfer minimization) for field evaluation and tracing.
+1. **[Coordinate Transforms Implementation](./coords.md)**  
+   Data flow and numerical details for time-dependent GEO/GSE/GSM/SM rotations, including dipole tilt computation and rotation-matrix conventions.
 
----
+2. **[IGRF Implementation](./igrf.md)**  
+   Coefficient ingestion/parsing strategy, CPU/GPU split for Legendre recursion vs parallel summation, and precision/throughput considerations.
 
-## Navigation
+3. **[T96 Implementation](./t96.md)**  
+   External-field evaluator structure, parameter plumbing (solar wind + geomagnetic indices), and shielding/magnetopause handling consistent with the canonical Fortran sources.
 
-- Up: [`docs/README.md`](../README.md)
-- Related theory: [`docs/theory/index.md`](../theory/index.md)
-- Related verification: [`docs/verification/index.md`](../verification/index.md)
+4. **[Tracer Implementation](./tracer.md)**  
+   Batched field-line tracing on GPU (RK45), termination conditions, step-size control, and serialization of polyline outputs for downstream visualization.
+
+## How to use this section
+
+- Read the corresponding theory first: [`Theory White Papers`](../theory/index.md).
+- Then read the implementation white paper here for code-level decisions and interfaces.
+- Finally, confirm behavior against the module’s verification report in [`Verification Reports`](../verification/index.md).
+
+## Related Documents
+
+**Referenced by this index**
+- [Theory White Papers](../theory/index.md)
+- [Verification Reports](../verification/index.md)
+- [Project Specification](../../project_spec.md)
+
+**Documents that depend on this index**
+- [Docs Overview](../README.md)

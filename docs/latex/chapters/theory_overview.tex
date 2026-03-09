@@ -1,0 +1,27 @@
+\subsection*{Scope and document role}
+This chapter is a compiling placeholder for the theory overview of the GPU-accelerated Tsyganenko-class
+magnetospheric field simulation. The authoritative, research-grade theory documentation currently lives
+in the repository's Markdown white papers under \texttt{docs/theory/} and is served as MathJax-friendly
+web pages.
+
+\subsection*{Where the full content lives}
+See the following documents for the full theory content:
+\begin{itemize}
+  \item \texttt{docs/theory/tsyganenko\_models.md} (Tsyganenko external models; includes magnetopause context; cites \citet{Tsyganenko1995} and \citet{Shue1998})
+  \item \texttt{docs/theory/igrf.md} (IGRF internal field; cites \citet{Alken2021})
+  \item \texttt{docs/theory/field\_line\_tracing.md} (field-line tracing; cites \citet{Hapgood1992} and \citet{Russell1971})
+\end{itemize}
+
+\subsection*{Minimal mathematical context (for compilation sanity)}
+The simulation evaluates a total magnetic field $\mathbf{B}(\mathbf{r})$ (in $\nT$) at position
+$\mathbf{r}$ (in $\Rearth$), primarily in the GSM frame \citep{Russell1971,Hapgood1992}. A common
+high-level decomposition is
+\begin{equation}
+\mathbf{B}(\mathbf{r}) = \mathbf{B}_{\mathrm{int}}(\mathbf{r}) + \mathbf{B}_{\mathrm{ext}}(\mathbf{r}),
+\end{equation}
+where $\mathbf{B}_{\mathrm{int}}$ is typically IGRF \citep{Alken2021} and $\mathbf{B}_{\mathrm{ext}}$
+is a Tsyganenko external model such as T96 \citep{Tsyganenko1995}.
+
+\subsection*{Expansion plan}
+This chapter will be expanded into full \LaTeX{} in a future pass. For now, it exists to provide a
+stable PDF build target and a table-of-contents structure aligned with the repository documentation.
