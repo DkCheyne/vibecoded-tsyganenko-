@@ -485,9 +485,209 @@ Because this task is documentation-only, we specify checks that should be implem
 
 ---
 
-## 11. Future work: stereoscopic VR and time animation
+## 11. Overlay Visualization Layers
 
-### 11.1 Stereoscopic VR
+The frontend provides seven overlay layers that can be individually toggled via pill-shaped toggle buttons in the sidebar. Each layer updates dynamically as solar wind parameters change (via sliders or real-time data). All overlays are rendered in GSM coordinates with distances in $R_E$.
+
+### 11.1 Magnetopause surface (Shue et al., 1998)
+
+The magnetopause is rendered as a translucent parametric shell using the Shue et al. (1998) model:
+$$
+r(\theta) = r_0 \left(\frac{2}{1+\cos\theta}\right)^{\alpha},
+\tag{10}
+$$
+where the subsolar standoff distance $r_0$ and flaring parameter $\alpha$ depend on $P_{\mathrm{dyn}}$ and $B_z^{\mathrm{IMF}}$:
+$$
+r_0 = \left(10.22 + 1.29\tanh\bigl(0.184(B_z + 8.14)\bigr)\right)\,P_{\mathrm{dyn}}^{-1/6.6},
+\tag{11}
+$$
+$$
+\alpha = (0.58 - 0.007\,B_z)(1 + 0.024\ln P_{\mathrm{dyn}}).
+\tag{12}
+$$
+**Source:** Shue et al. (1998), Eqs. 10–12. The surface is tessellated with $40\times 40$ segments and rendered with a wireframe overlay.
+
+**Implementation:** `src/web/src/overlays.ts` — `createMagnetopause()`. Updates on every parameter change or trace result.
+
+### 11.2 Bow shock surface
+
+The bow shock is rendered as a translucent shell at approximately $1.28\times r_0$ standoff distance (Jerab et al., 2005 simplified), using the same parametric form as Eq. (10) with $\alpha=0.81$ and a proportionally larger $r_0$.
+
+**Implementation:** `src/web/src/overlays.ts` — `createBowShock()`.
+
+### 11.3 Tail current sheet
+
+A flat colored plane in the $z=0$ plane extending tailward ($x<0$) and across the dawn-dusk direction ($|y|\leq 20\,R_E$). Vertex colors encode current density, which depends on $B_z^{\mathrm{IMF}}$ and Dst:
+- Color intensity scales with $\max(0,-B_z/20) + \max(0,-\mathrm{Dst}/200)$.
+- Spatial profile: peaks mid-tail, falls off toward flanks with a Gaussian envelope.
+- Color ramp: blue (weak) → purple → red (strong current).
+
+**Implementation:** `src/web/src/overlays.ts` — `createCurrentSheet()`. Off by default.
+
+### 11.4 Solar wind particle stream
+
+An animated particle system of 800 points flowing from the sunward ($+x$) direction toward the tail. Provides a visual indicator of solar wind flow direction and speed.
+
+- Particle speed scales as $P_{\mathrm{dyn}}^{1/4}$ (higher pressure → faster flow).
+- Includes a large yellow "Sun" sphere at $x=45\,R_E$ and a directional arrow.
+- Particles respawn at the sunward boundary when they exit the tail.
+
+**Implementation:** `src/web/src/overlays.ts` — `createSolarWind()`. Animated in the render loop via `animate(dt)`. Off by default.
+
+### 11.5 Equatorial magnetic field heatmap
+
+A disc at $z=0$ (radius $20\,R_E$) with vertex colors encoding magnetic field intensity $|\mathbf{B}|$ in the equatorial plane. The field model includes:
+- Dipole field: $|\mathbf{B}|\propto 1/r^3$.
+- Dst ring current depression: Gaussian centered at $r\approx 4.5\,R_E$.
+- Dayside compression: enhanced $|\mathbf{B}|$ on the sunward side near the magnetopause.
+
+Color ramp uses a 5-stop gradient: dark blue → cyan → green → yellow → red on a $\log_{10}$ scale.
+
+**Implementation:** `src/web/src/overlays.ts` — `createEquatorialPlane()`. Off by default.
+
+### 11.6 Polar cap boundaries
+
+Two rings on Earth's surface (radius $1.01\,R_E$) marking the last-closed-field-line boundary:
+- **North:** green ring and translucent disc.
+- **South:** orange ring and translucent disc.
+
+The polar cap colatitude is estimated from:
+$$
+\theta_{\mathrm{pc}} = \arcsin\sqrt{R_E / r_{\mathrm{mp}}},
+\tag{13}
+$$
+where $r_{\mathrm{mp}}$ is the magnetopause standoff distance from Eq. (11). This is the dipole approximation of the open/closed boundary (Tsyganenko, 2002).
+
+**Implementation:** `src/web/src/overlays.ts` — `createPolarCaps()`. Off by default.
+
+### 11.7 Dst timeline overlay
+
+A 2D canvas overlay at the bottom of the viewport that shows a time-series plot of Dst values during animation playback. Features:
+- Horizontal axis: animation time range.
+- Vertical axis: Dst (nT) with auto-scaled range.
+- Zero-line reference.
+- Yellow vertical marker and dot tracking the current frame.
+- Filled area under the curve.
+
+Visible only during animation playback when toggled on.
+
+**Implementation:** `src/web/src/overlays.ts` — `createDstTimeline()`.
+
+---
+
+## 12. Field line coloring modes
+
+Two coloring modes are available via a dropdown selector in the sidebar.
+
+### 12.1 Topology mode (default)
+
+Lines are colored by open/closed classification:
+- **Closed** (both footpoints at $r < 1.5\,R_E$): blue, opacity 0.65.
+- **Open** (one or both endpoints at large $r$): red, opacity 0.55.
+
+### 12.2 L-shell mode
+
+Lines are colored by their equatorial crossing distance (L-shell), estimated as the radial distance $r$ at the point along the field line where $|z|$ is minimized. The L-value is mapped to a perceptually smooth gradient:
+
+| L range | Color |
+|---|---|
+| 1–5 $R_E$ (inner magnetosphere) | Deep blue → cyan |
+| 5–10 $R_E$ (mid magnetosphere) | Green → yellow |
+| 10–19+ $R_E$ (outer / open) | Orange → red |
+
+The mapping uses HSL interpolation across five breakpoints with opacity 0.7.
+
+**Implementation:** `src/web/src/fieldlines.ts` — `computeL()` and `lshellColor()`.
+
+---
+
+## 13. Real-time data integration
+
+### 13.1 NOAA DSCOVR feed
+
+The backend provides a `GET /api/params` endpoint that fetches current solar wind conditions from NOAA's DSCOVR real-time JSON feeds:
+
+- **Plasma data:** `https://services.swpc.noaa.gov/products/solar-wind/plasma-2-hour.json` — provides density ($n$, cm$^{-3}$) and speed ($v$, km/s). Dynamic pressure is derived as $P_{\mathrm{dyn}} = 1.6726\times 10^{-6}\,n\,v^2$ (nPa).
+- **Magnetic field data:** `https://services.swpc.noaa.gov/products/solar-wind/mag-2-hour.json` — provides $B_y^{\mathrm{GSM}}$ and $B_z^{\mathrm{GSM}}$ (nT).
+- **Dst estimate:** Approximated from $B_z$ as $\mathrm{Dst}\approx 7\,B_z$ (clamped to $\leq 0$). This is a rough proxy; real-time Dst is not readily available as a JSON feed from NOAA.
+
+The endpoint returns the latest valid data point from the 2-hour window, with a 5-second timeout. Falls back to quiet-time defaults if the fetch fails.
+
+**Implementation:** `src/server/app.py` — `get_realtime_params()`.
+
+### 13.2 Frontend integration
+
+The "Use Real-Time Data" checkbox in the sidebar:
+1. Fetches `/api/params` and populates all sliders.
+2. Disables manual slider input.
+3. Triggers an automatic field line trace.
+4. Polls every 60 seconds for updated conditions.
+
+Unchecking re-enables manual controls.
+
+---
+
+## 14. 3D seed distribution
+
+### 14.1 Full-sphere seed placement
+
+Seeds are distributed across the full sphere rather than a single meridian plane. The algorithm:
+
+1. Choose $n_{\mathrm{lat}}$ latitude values uniformly from 55° to 77° magnetic latitude (both hemispheres).
+2. Choose $n_{\mathrm{lon}}$ longitude values uniformly around 360° (typically 4–6 meridians: noon, dawn, dusk, midnight, and intermediates).
+3. Place seeds at $r = 1.05\,R_E$ (just above the inner boundary) at each (lat, lon) grid point.
+4. Mirror each seed to the opposite hemisphere.
+
+This produces a proper 3D shell of field lines that wraps around Earth, showing the dawn-dusk asymmetry introduced by $B_y^{\mathrm{IMF}}$ and the compression/stretching along the Sun-Earth line.
+
+**Implementation:** `src/server/app.py` — `_make_fallback_seeds()`.
+
+---
+
+## 15. Time animation and frame caching
+
+### 15.1 Animation workflow
+
+The animation system operates in two phases:
+
+1. **Render phase:** The frontend fetches trace data from the backend for each time step in the specified range. Each frame is stored in a client-side cache (`frameCache` array) along with its parameters and display string.
+2. **Playback phase:** Cached frames are replayed at a configurable speed (0.25x–5x) without any network requests. Each frame updates the 3D scene, all overlay layers, the summary panel, and the Dst timeline marker.
+
+The "Replay" button replays the cache instantly. The "Stop" button pauses at the current frame.
+
+### 15.2 Preset time ranges
+
+Three preset buttons set common ranges:
+- **Last 24 hours** (hourly resolution at 24 steps)
+- **Last 7 days** (sub-daily at 24–48 steps)
+- **Last 30 days** (daily at 30–60 steps)
+
+---
+
+## 16. MP4 video export
+
+### 16.1 Architecture
+
+The export pipeline uses the WebCodecs API (`VideoEncoder`) and the `mp4-muxer` library to produce an H.264-encoded MP4 file entirely client-side:
+
+1. For each cached frame, the frame is rendered to the Three.js canvas.
+2. A `VideoFrame` is created from the canvas via `createImageBitmap()`.
+3. The frame is encoded to H.264 with `VideoEncoder` (codec `avc1.640028`, 5 Mbps bitrate).
+4. Encoded chunks are muxed into an MP4 container by `mp4-muxer`.
+5. The final MP4 blob is offered as a browser download.
+
+### 16.2 Requirements and limitations
+
+- **Browser support:** Chrome/Edge 94+ (WebCodecs API). Not available in Firefox or Safari as of 2026.
+- **Resolution:** Matches the canvas resolution at export time. Dimensions are clamped to even values (H.264 requirement).
+- **Framerate:** 15 fps default. Keyframes every 2 seconds.
+- **Availability:** The "Export MP4" button is enabled only after animation frames have been rendered and cached.
+
+**Implementation:** `src/web/src/export-mp4.ts`.
+
+---
+
+## 17. Future work: stereoscopic VR
 
 A VR mode (WebXR) can provide depth perception for complex 3D topology (cusp, tail lobes). Engineering considerations:
 - maintain 72–90 Hz in-headset render rate,
@@ -496,19 +696,6 @@ A VR mode (WebXR) can provide depth perception for complex 3D topology (cusp, ta
 
 The scientific value is primarily qualitative exploration; quantitative analysis still relies on exported traces.
 
-### 11.2 Time animation
-
-Time animation requires a time-dependent parameter stream:
-- solar wind and IMF time series,
-- Dst/SYM-H time series,
-- time-dependent transforms (dipole tilt $\psi$) (Hapgood, 1992).
-
-Two approaches:
-1. **Keyframe streaming**: backend streams a sequence of batches with timestamps; frontend interpolates camera only.
-2. **Client-side caching**: frontend caches multiple batches and scrubs time without re-requesting.
-
-Because Tsyganenko models are empirical and parameter-driven (Tsyganenko, 1995; Tsyganenko & Sitnov, 2005), time animation is conceptually straightforward but can be bandwidth-heavy. Compression (delta encoding) and LOD become important.
-
 ---
 
 ## Bibliography
@@ -516,10 +703,12 @@ Because Tsyganenko models are empirical and parameter-driven (Tsyganenko, 1995; 
 - Alken, P., et al. (2021). *International Geomagnetic Reference Field: the thirteenth generation.* Earth, Planets and Space, 73, 49. (IGRF definition and coefficients)
 - Dormand, J. R., & Prince, P. J. (1980). *A family of embedded Runge–Kutta formulae.* Journal of Computational and Applied Mathematics, 6, 19–26. (RK45 method used by tracer)
 - Hapgood, M. A. (1992). *Space physics coordinate transformations: A user guide.* Planetary and Space Science, 40(5), 711–717. (Time-dependent coordinate transforms)
+- Jerab, M., et al. (2005). *Bow shock position: Observations and models.* Advances in Space Research, 35(3), 569–574. (Bow shock standoff parameterization)
 - Russell, C. T. (1971). *Geophysical coordinate transformations.* Cosmic Electrodynamics, 2, 184–196. (GSM definition and conventions)
-- Shue, J.-H., et al. (1998). *Magnetopause location under extreme solar wind conditions.* Journal of Geophysical Research, 103(A8), 17691–17700. (Magnetopause surface parameterization used for context/termination)
+- Shue, J.-H., et al. (1998). *Magnetopause location under extreme solar wind conditions.* Journal of Geophysical Research, 103(A8), 17691–17700. (Magnetopause surface parameterization, Eqs. 10–12)
 - Tsyganenko, N. A. (1989). *A magnetospheric magnetic field model with a warped tail current sheet.* Planetary and Space Science, 37(1), 5–20. (Tail warping context)
 - Tsyganenko, N. A. (1995). *Modeling the Earth's magnetospheric magnetic field confined within a realistic magnetopause.* Journal of Geophysical Research, 100(A4), 5599–5612. (T96 model parameter dependence)
+- Tsyganenko, N. A. (2002). *A model of the near magnetosphere with a dawn-dusk asymmetry.* Journal of Geophysical Research, 107(A8). (Topology classification and field-line tracing)
 - Tsyganenko, N. A., & Sitnov, M. I. (2005). *Modeling the dynamics of the inner magnetosphere during strong geomagnetic storms.* Journal of Geophysical Research, 110, A03208. (Storm-time dynamics context)
 
 ---
@@ -535,9 +724,21 @@ Because Tsyganenko models are empirical and parameter-driven (Tsyganenko, 1995; 
 - [Tracer Implementation](./tracer.md) (forthcoming)
 - [Server Implementation](./server.md) (forthcoming)
 
+**Frontend source files documented in this white paper:**
+- `src/web/src/main.ts` — Scene bootstrap, overlays, render loop
+- `src/web/src/fieldlines.ts` — Field line rendering, L-shell coloring
+- `src/web/src/overlays.ts` — Overlay geometry (magnetopause, bow shock, current sheet, solar wind, equatorial plane, polar caps, Dst timeline)
+- `src/web/src/controls.ts` — UI wiring, animation, frame cache
+- `src/web/src/export-mp4.ts` — MP4 video export pipeline
+- `src/web/index.html` — Layout, toggle buttons, sliders, animation controls
+
+**Backend endpoints documented in this white paper:**
+- `GET /api/params` — Real-time NOAA DSCOVR solar wind data
+- `GET /api/trace` — Field line tracing with overlay-relevant response fields
+- `POST /api/trace` — Same, via POST
+- `GET /api/params/defaults` — Quiet/storm parameter presets
+
 **Documents that depend on this one (expected):**
 - `docs/verification/visualization_verification.md` (forthcoming)
 - `docs/impl/server.md` (forthcoming)
 - `docs/impl/tracer.md` (forthcoming)
-- `docs/impl/web_frontend.md` (forthcoming)
-- `docs/latex/` technical report chapter on visualization (forthcoming)

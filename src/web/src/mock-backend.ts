@@ -127,11 +127,11 @@ export function enableMockBackend(opts?: { nLines?: number; tiltDeg?: number }):
 
       // Match the frontend’s expected shape as closely as possible.
       return jsonResponse({
-        field_lines: fieldLines,
+        field_lines: fieldLines as unknown as JsonValue,
         tilt_deg: tiltDeg,
         n_closed: nClosed,
         n_open: nOpen,
-      });
+      } as JsonValue);
     }
 
     // /api/params (real-time params)

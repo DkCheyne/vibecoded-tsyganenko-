@@ -41,8 +41,8 @@
 
     /* ── Sidebar ── */
     #sidebar {
-      width: 280px;
-      min-width: 280px;
+      width: 290px;
+      min-width: 290px;
       height: 100vh;
       background: rgba(20, 22, 30, 0.88);
       backdrop-filter: blur(12px);
@@ -55,9 +55,7 @@
       z-index: 10;
     }
 
-    #sidebar::-webkit-scrollbar {
-      width: 4px;
-    }
+    #sidebar::-webkit-scrollbar { width: 4px; }
     #sidebar::-webkit-scrollbar-track { background: transparent; }
     #sidebar::-webkit-scrollbar-thumb {
       background: rgba(255,255,255,0.15);
@@ -97,9 +95,7 @@
     }
 
     /* ── Form controls ── */
-    .control-row {
-      margin-bottom: 10px;
-    }
+    .control-row { margin-bottom: 10px; }
 
     .control-label {
       display: flex;
@@ -145,9 +141,7 @@
       transition: background 0.15s;
     }
 
-    input[type="range"]::-webkit-slider-thumb:hover {
-      background: #7eb8ff;
-    }
+    input[type="range"]::-webkit-slider-thumb:hover { background: #7eb8ff; }
 
     input[type="range"]::-moz-range-thumb {
       width: 14px;
@@ -158,7 +152,7 @@
       border: 2px solid rgba(255,255,255,0.2);
     }
 
-    input[type="datetime-local"] {
+    input[type="datetime-local"], select {
       width: 100%;
       background: rgba(255,255,255,0.06);
       border: 1px solid rgba(255,255,255,0.12);
@@ -170,7 +164,7 @@
       cursor: pointer;
     }
 
-    input[type="datetime-local"]:focus {
+    input[type="datetime-local"]:focus, select:focus {
       border-color: rgba(91,156,246,0.6);
     }
 
@@ -179,15 +173,15 @@
       display: flex;
       align-items: center;
       gap: 8px;
-      margin-bottom: 10px;
+      margin-bottom: 6px;
       cursor: pointer;
     }
 
     .checkbox-row input[type="checkbox"] {
       -webkit-appearance: none;
       appearance: none;
-      width: 16px;
-      height: 16px;
+      width: 15px;
+      height: 15px;
       border: 1px solid rgba(255,255,255,0.25);
       border-radius: 3px;
       background: rgba(255,255,255,0.06);
@@ -215,11 +209,77 @@
     }
 
     .checkbox-row label {
-      font-size: 12px;
-      color: rgba(255,255,255,0.75);
+      font-size: 11px;
+      color: rgba(255,255,255,0.7);
       cursor: pointer;
       user-select: none;
     }
+
+    .toggle-swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+
+    /* ── Toggle buttons (for overlay layers) ── */
+    .toggle-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+
+    .toggle-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 9px;
+      border-radius: 4px;
+      font-size: 10px;
+      font-weight: 500;
+      cursor: pointer;
+      user-select: none;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+      border: 1px solid rgba(255,255,255,0.1);
+      background: rgba(255,255,255,0.03);
+      color: rgba(255,255,255,0.4);
+      white-space: nowrap;
+    }
+
+    .toggle-btn:hover {
+      background: rgba(255,255,255,0.07);
+      border-color: rgba(255,255,255,0.2);
+    }
+
+    .toggle-btn.active {
+      border-color: var(--toggle-color, #5b9cf6);
+      background: color-mix(in srgb, var(--toggle-color, #5b9cf6) 15%, transparent);
+      color: var(--toggle-color, #5b9cf6);
+    }
+
+    .toggle-btn .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      opacity: 0.7;
+      flex-shrink: 0;
+    }
+
+    /* ── Export button ── */
+    .btn-export {
+      background: rgba(156,39,176,0.15);
+      border: 1px solid rgba(156,39,176,0.3);
+      border-radius: 5px;
+      color: #ce93d8;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 7px 12px;
+      transition: background 0.15s;
+    }
+    .btn-export:hover:not(:disabled) { background: rgba(156,39,176,0.25); }
+    .btn-export:disabled { opacity: 0.35; cursor: not-allowed; }
 
     /* ── Buttons ── */
     .btn {
@@ -240,16 +300,10 @@
       color: #fff;
     }
 
-    .btn-primary:hover:not(:disabled) {
-      background: #4a7fe8;
-    }
+    .btn-primary:hover:not(:disabled) { background: #4a7fe8; }
+    .btn-primary:disabled { opacity: 0.45; cursor: not-allowed; }
 
-    .btn-primary:disabled {
-      opacity: 0.45;
-      cursor: not-allowed;
-    }
-
-    /* ── Status / info ── */
+    /* ── Status ── */
     #status-bar {
       padding: 8px 16px;
       font-size: 11px;
@@ -274,7 +328,7 @@
     #status-dot.busy  { background: #ff9800; }
     #status-dot.error { background: #f44336; }
 
-    /* ── Summary panel ── */
+    /* ── Summary ── */
     #summary {
       padding: 10px 16px;
       font-size: 11px;
@@ -282,9 +336,7 @@
       line-height: 1.7;
     }
 
-    #summary strong {
-      color: rgba(255,255,255,0.75);
-    }
+    #summary strong { color: rgba(255,255,255,0.75); }
 
     /* ── Legend ── */
     .legend {
@@ -308,7 +360,7 @@
       flex-shrink: 0;
     }
 
-    /* ── FPS counter ── */
+    /* ── FPS ── */
     #fps-counter {
       position: absolute;
       top: 10px;
@@ -323,7 +375,7 @@
       z-index: 5;
     }
 
-    /* ── Loading overlay ── */
+    /* ── Loading ── */
     #loading-overlay {
       position: absolute;
       inset: 0;
@@ -351,11 +403,9 @@
       animation: spin 0.8s linear infinite;
     }
 
-    @keyframes spin {
-      to { transform: rotate(360deg); }
-    }
+    @keyframes spin { to { transform: rotate(360deg); } }
 
-    /* ── Axis legend overlay ── */
+    /* ── Axis legend ── */
     #axis-legend {
       position: absolute;
       bottom: 16px;
@@ -369,6 +419,85 @@
     .axis-x { color: #ff4444; }
     .axis-y { color: #44ff44; }
     .axis-z { color: #4488ff; }
+
+    /* ── Preset buttons ── */
+    .btn-preset {
+      background: rgba(255,255,255,0.06);
+      border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 4px;
+      color: rgba(255,255,255,0.7);
+      padding: 4px 8px;
+      font-size: 11px;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .btn-preset:hover {
+      background: rgba(91,156,246,0.15);
+      border-color: rgba(91,156,246,0.4);
+      color: #7eb8ff;
+    }
+
+    /* ── Progress bar ── */
+    .progress-bar {
+      width: 100%;
+      height: 4px;
+      background: rgba(255,255,255,0.08);
+      border-radius: 2px;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #3a6fd8, #5b9cf6);
+      border-radius: 2px;
+      transition: width 0.15s ease;
+    }
+
+    /* ── Replay / Stop buttons ── */
+    .btn-replay {
+      background: rgba(76,175,80,0.15);
+      border: 1px solid rgba(76,175,80,0.3);
+      border-radius: 5px;
+      color: #4caf50;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-replay:hover:not(:disabled) { background: rgba(76,175,80,0.25); }
+    .btn-replay:disabled { opacity: 0.35; cursor: not-allowed; }
+
+    .btn-stop {
+      background: rgba(244,67,54,0.15);
+      border: 1px solid rgba(244,67,54,0.3);
+      border-radius: 5px;
+      color: #f44336;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-stop:hover:not(:disabled) { background: rgba(244,67,54,0.25); }
+    .btn-stop:disabled { opacity: 0.35; cursor: not-allowed; }
+
+    /* ── L-shell color gradient bar ── */
+    .lshell-gradient {
+      height: 6px;
+      border-radius: 3px;
+      background: linear-gradient(90deg,
+        hsl(234,100%,30%),
+        hsl(198,100%,50%),
+        hsl(126,100%,45%),
+        hsl(54,100%,50%),
+        hsl(0,100%,45%)
+      );
+      margin-top: 4px;
+    }
+    .lshell-labels {
+      display: flex;
+      justify-content: space-between;
+      font-size: 9px;
+      color: rgba(255,255,255,0.35);
+      margin-top: 2px;
+    }
   </style>
 </head>
 <body>
@@ -390,8 +519,8 @@
     <!-- Control sidebar -->
     <aside id="sidebar">
       <div class="sidebar-header">
-        <h1>🌍 Magnetosphere Visualizer</h1>
-        <p>Tsyganenko T96 · GSM coordinates · Re units</p>
+        <h1>Magnetosphere Visualizer</h1>
+        <p>Tsyganenko T96 · GSM coordinates · R<sub>E</sub> units</p>
       </div>
 
       <!-- Status -->
@@ -409,8 +538,7 @@
             <span>P<sub>dyn</sub> (nPa)</span>
             <span class="control-value" id="val-pdyn">2.00</span>
           </div>
-          <input type="range" id="slider-pdyn"
-                 min="0.5" max="15" step="0.1" value="2.0" />
+          <input type="range" id="slider-pdyn" min="0.5" max="15" step="0.1" value="2.0" />
         </div>
 
         <div class="control-row">
@@ -418,8 +546,7 @@
             <span>Dst (nT)</span>
             <span class="control-value" id="val-dst">-20</span>
           </div>
-          <input type="range" id="slider-dst"
-                 min="-200" max="0" step="1" value="-20" />
+          <input type="range" id="slider-dst" min="-200" max="0" step="1" value="-20" />
         </div>
 
         <div class="control-row">
@@ -427,8 +554,7 @@
             <span>IMF B<sub>z</sub> (nT)</span>
             <span class="control-value" id="val-bz">-5.00</span>
           </div>
-          <input type="range" id="slider-bz"
-                 min="-20" max="20" step="0.5" value="-5" />
+          <input type="range" id="slider-bz" min="-20" max="20" step="0.5" value="-5" />
         </div>
 
         <div class="control-row">
@@ -436,33 +562,216 @@
             <span>IMF B<sub>y</sub> (nT)</span>
             <span class="control-value" id="val-by">0.00</span>
           </div>
-          <input type="range" id="slider-by"
-                 min="-20" max="20" step="0.5" value="0" />
+          <input type="range" id="slider-by" min="-20" max="20" step="0.5" value="0" />
         </div>
       </div>
 
       <!-- Time -->
       <div class="section">
         <div class="section-title">Date / Time (UTC)</div>
-
         <div class="control-row">
           <input type="datetime-local" id="datetime-input" />
         </div>
-
         <div class="checkbox-row">
           <input type="checkbox" id="realtime-checkbox" />
-          <label for="realtime-checkbox">Use Real-Time Data</label>
+          <label for="realtime-checkbox">Use Real-Time Data (NOAA DSCOVR)</label>
         </div>
       </div>
 
-      <!-- Trace button -->
+      <!-- Trace controls -->
       <div class="section">
-        <button class="btn btn-primary" id="trace-btn">
-          ▶ Trace Field Lines
-        </button>
+        <div class="control-row">
+          <div class="control-label">
+            <span>Field Lines</span>
+            <span class="control-value" id="val-nlines">48</span>
+          </div>
+          <input type="range" id="slider-nlines" min="12" max="128" step="4" value="48" />
+        </div>
+        <div class="control-row" style="display:flex;gap:5px;flex-wrap:wrap;">
+          <button class="btn-preset" id="seed-shells">L-Shells</button>
+          <button class="btn-preset" id="seed-meridional">Meridional</button>
+          <button class="btn-preset" id="seed-cusp">Cusp</button>
+          <button class="btn-preset" id="seed-tail">Tail</button>
+          <button class="btn-preset" id="seed-equatorial">XY Plane</button>
+          <button class="btn-preset" id="seed-xz-plane">XZ Plane</button>
+          <button class="btn-preset" id="seed-yz-plane">YZ Plane</button>
+        </div>
+        <div style="margin-top:8px;">
+          <button class="btn btn-primary" id="trace-btn">
+            Trace Field Lines
+          </button>
+        </div>
       </div>
 
-      <!-- Parameter summary -->
+      <!-- Overlay toggles -->
+      <div class="section">
+        <div class="section-title">Visualization Layers</div>
+        <div class="control-row">
+          <div class="control-label">
+            <span>Wireframe Alpha</span>
+            <span class="control-value" id="val-wire-opacity">0.22</span>
+          </div>
+          <input type="range" id="slider-wire-opacity" min="0" max="0.6" step="0.02" value="0.22" />
+        </div>
+        <div class="toggle-grid">
+          <button class="toggle-btn active" id="toggle-fieldlines"
+                  style="--toggle-color:#66ddff;">
+            <span class="dot"></span>Field Lines
+          </button>
+          <button class="toggle-btn active" id="toggle-magnetopause"
+                  style="--toggle-color:#4488cc;">
+            <span class="dot"></span>Magnetopause
+          </button>
+          <button class="toggle-btn active" id="toggle-bowshock"
+                  style="--toggle-color:#ffaa33;">
+            <span class="dot"></span>Bow Shock
+          </button>
+          <button class="toggle-btn" id="toggle-currentsheet"
+                  style="--toggle-color:#cc4488;">
+            <span class="dot"></span>Current Sheet
+          </button>
+          <button class="toggle-btn" id="toggle-solarwind"
+                  style="--toggle-color:#ffcc44;">
+            <span class="dot"></span>Solar Wind
+          </button>
+          <button class="toggle-btn" id="toggle-eqplane"
+                  style="--toggle-color:#33cc66;">
+            <span class="dot"></span>|B| Heatmap
+          </button>
+          <button class="toggle-btn" id="toggle-polarcap"
+                  style="--toggle-color:#00ff88;">
+            <span class="dot"></span>Polar Caps
+          </button>
+          <button class="toggle-btn" id="toggle-convection"
+                  style="--toggle-color:#22ffaa;">
+            <span class="dot"></span>Convection
+          </button>
+          <button class="toggle-btn" id="toggle-plasmasphere"
+                  style="--toggle-color:#9966ff;">
+            <span class="dot"></span>Plasmasphere
+          </button>
+          <button class="toggle-btn active" id="toggle-dsttimeline"
+                  style="--toggle-color:#4488ff;">
+            <span class="dot"></span>Dst Timeline
+          </button>
+        </div>
+      </div>
+
+      <!-- Field line coloring -->
+      <div class="section">
+        <div class="section-title">Field Line Coloring</div>
+        <div class="control-row">
+          <select id="color-mode">
+            <option value="topology">Topology (closed/open)</option>
+            <option value="lshell">L-shell (equatorial distance)</option>
+            <option value="fieldstrength">Field strength (classic)</option>
+          </select>
+        </div>
+        <div class="lshell-gradient"></div>
+        <div class="lshell-labels">
+          <span>L=1 (inner)</span>
+          <span>L=5</span>
+          <span>L=10</span>
+          <span>L=19+ (outer)</span>
+        </div>
+      </div>
+
+      <!-- Camera presets -->
+      <div class="section">
+        <div class="section-title">Camera Views</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;">
+          <button class="btn" id="cam-default" style="font-size:11px;padding:5px 2px;">Default</button>
+          <button class="btn" id="cam-side" style="font-size:11px;padding:5px 2px;">Side</button>
+          <button class="btn" id="cam-cusp" style="font-size:11px;padding:5px 2px;">Cusp</button>
+          <button class="btn" id="cam-front" style="font-size:11px;padding:5px 2px;">Sunward</button>
+          <button class="btn" id="cam-top" style="font-size:11px;padding:5px 2px;">North</button>
+          <button class="btn" id="cam-tail" style="font-size:11px;padding:5px 2px;">Tail</button>
+        </div>
+      </div>
+
+      <!-- Animation -->
+      <div class="section">
+        <div class="section-title">Time Animation</div>
+
+        <div class="control-row">
+          <div class="control-label"><span>Start</span></div>
+          <input type="datetime-local" id="anim-start" />
+        </div>
+
+        <div class="control-row">
+          <div class="control-label"><span>End</span></div>
+          <input type="datetime-local" id="anim-end" />
+        </div>
+
+        <div class="control-row" style="display:flex;gap:4px;flex-wrap:wrap;">
+          <button class="btn-preset" id="preset-24h">Last 24 h</button>
+          <button class="btn-preset" id="preset-7d">Last 7 days</button>
+          <button class="btn-preset" id="preset-30d">Last 30 days</button>
+        </div>
+
+        <div class="control-row">
+          <div class="control-label">
+            <span>Steps</span>
+            <span class="control-value" id="val-anim-steps">24</span>
+          </div>
+          <input type="range" id="slider-anim-steps" min="6" max="120" step="1" value="24" />
+        </div>
+
+        <div class="control-row">
+          <div class="control-label">
+            <span>Speed</span>
+            <span class="control-value" id="val-anim-speed">1.0x</span>
+          </div>
+          <input type="range" id="slider-anim-speed" min="0.25" max="5" step="0.25" value="1" />
+        </div>
+
+        <!-- Progress bar -->
+        <div id="anim-progress-wrap" style="display:none;">
+          <div class="control-label" style="margin-bottom:4px;">
+            <span id="anim-frame-label">Frame 0 / 0</span>
+            <span class="control-value" id="anim-time-label">—</span>
+          </div>
+          <div class="progress-bar">
+            <div class="progress-fill" id="anim-progress-fill"></div>
+          </div>
+        </div>
+
+        <div class="control-row" style="margin-top:6px;">
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#aab;cursor:pointer;">
+            <input type="checkbox" id="storm-profile-cb" />
+            Storm Profile (auto-vary Dst, Pdyn, Bz)
+          </label>
+        </div>
+
+        <div style="display:flex;gap:6px;margin-top:8px;">
+          <button class="btn btn-primary" id="anim-play-btn" style="flex:1;">
+            Render Frames
+          </button>
+          <button class="btn btn-replay" id="anim-replay-btn" style="flex:0 0 auto;width:72px;" disabled>
+            Replay
+          </button>
+          <button class="btn btn-stop" id="anim-stop-btn" style="flex:0 0 auto;width:52px;" disabled>
+            Stop
+          </button>
+        </div>
+
+        <div style="margin-top:8px;">
+          <button class="btn-export" id="export-mp4-btn" style="width:100%;" disabled>
+            Export MP4
+          </button>
+          <div id="export-progress-wrap" style="display:none; margin-top:6px;">
+            <div class="control-label" style="margin-bottom:4px;">
+              <span id="export-status-label">Encoding…</span>
+              <span class="control-value" id="export-pct-label">0%</span>
+            </div>
+            <div class="progress-bar">
+              <div class="progress-fill" id="export-progress-fill"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Summary -->
       <div class="section">
         <div class="section-title">Current Parameters</div>
         <div id="summary">
@@ -470,7 +779,7 @@
           <div><strong>Dst:</strong> <span id="sum-dst">—</span> nT</div>
           <div><strong>IMF B<sub>z</sub>:</strong> <span id="sum-bz">—</span> nT</div>
           <div><strong>IMF B<sub>y</sub>:</strong> <span id="sum-by">—</span> nT</div>
-          <div><strong>Dipole tilt ψ:</strong> <span id="sum-tilt">—</span>°</div>
+          <div><strong>Dipole tilt:</strong> <span id="sum-tilt">—</span>°</div>
           <div><strong>Field lines:</strong> <span id="sum-lines">—</span></div>
           <div><strong>Closed:</strong> <span id="sum-closed">—</span></div>
           <div><strong>Open:</strong> <span id="sum-open">—</span></div>
@@ -492,6 +801,22 @@
           <div class="legend-item">
             <div class="legend-swatch" style="background:#44aaff; height:8px; border-radius:50%;"></div>
             <span>Earth (R = 1 R<sub>E</sub>)</span>
+          </div>
+          <div class="legend-item">
+            <div class="legend-swatch" style="background:rgba(68,136,204,0.3); border:1px solid #4488cc;"></div>
+            <span>Magnetopause</span>
+          </div>
+          <div class="legend-item">
+            <div class="legend-swatch" style="background:rgba(255,170,51,0.2); border:1px solid #ffaa33;"></div>
+            <span>Bow Shock</span>
+          </div>
+          <div class="legend-item">
+            <div class="legend-swatch" style="background:#00ff88;"></div>
+            <span>North polar cap</span>
+          </div>
+          <div class="legend-item">
+            <div class="legend-swatch" style="background:#ff8800;"></div>
+            <span>South polar cap</span>
           </div>
         </div>
       </div>

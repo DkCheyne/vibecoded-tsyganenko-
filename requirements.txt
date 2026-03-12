@@ -4,6 +4,7 @@
 #   NVIDIA: pip install torch --index-url https://download.pytorch.org/whl/cu124
 numpy>=1.26
 scipy>=1.11
+geopack>=1.0.12
 pydantic>=2.6
 fastapi>=0.110
 uvicorn[standard]>=0.27

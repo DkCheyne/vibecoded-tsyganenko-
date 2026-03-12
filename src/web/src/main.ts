@@ -2,12 +2,32 @@
  * main.ts — App bootstrap for the Tsyganenko Magnetosphere Visualizer
  *
  * Initialises Three.js scene, camera, controls, Earth, lighting, axes,
- * and wires up the control panel to the FastAPI backend.
+ * overlay layers, and wires up the control panel to the FastAPI backend.
  */
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createFieldLineManager, FieldLineManager } from './fieldlines';
+import {
+  createMagnetopause,
+  createBowShock,
+  createCurrentSheet,
+  createSolarWind,
+  createEquatorialPlane,
+  createPolarCaps,
+  createConvection,
+  createPlasmasphere,
+  createDstTimeline,
+  type MagnetopauseOverlay,
+  type BowShockOverlay,
+  type CurrentSheetOverlay,
+  type SolarWindOverlay,
+  type EquatorialPlaneOverlay,
+  type PolarCapOverlay,
+  type ConvectionOverlay,
+  type PlasmasphereOverlay,
+  type DstTimelineOverlay,
+} from './overlays';
 import { initControls } from './controls';
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -26,7 +46,6 @@ const renderer = new THREE.WebGLRenderer({
   powerPreference: 'high-performance',
 });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-renderer.setSize(canvas.clientWidth, canvas.clientHeight);
 renderer.setClearColor(0x0a0a0f, 1);
 renderer.shadowMap.enabled = false;
 
@@ -57,7 +76,7 @@ const camera = new THREE.PerspectiveCamera(
   45,
   canvas.clientWidth / canvas.clientHeight,
   0.01,
-  500,
+  1000,
 );
 camera.position.set(18, 8, 12);
 camera.lookAt(0, 0, 0);
@@ -66,21 +85,18 @@ camera.lookAt(0, 0, 0);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.06;
-controls.minDistance = 2;
-controls.maxDistance = 80;
+controls.minDistance = 1.5;
+controls.maxDistance = 300;
 controls.target.set(0, 0, 0);
 
 // ── Lighting ─────────────────────────────────────────────────────────────────
-// Ambient — dim fill
 const ambientLight = new THREE.AmbientLight(0x223355, 1.2);
 scene.add(ambientLight);
 
-// Directional — from Sun direction (+X in GSM)
 const sunLight = new THREE.DirectionalLight(0xfff5e0, 2.0);
-sunLight.position.set(20, 5, 3);   // roughly +X (sunward)
+sunLight.position.set(20, 5, 3);
 scene.add(sunLight);
 
-// Soft back-fill
 const backLight = new THREE.DirectionalLight(0x112244, 0.4);
 backLight.position.set(-10, -5, -5);
 scene.add(backLight);
@@ -89,7 +105,6 @@ scene.add(backLight);
 function buildEarth(): THREE.Group {
   const group = new THREE.Group();
 
-  // Solid sphere — ocean blue
   const sphereGeo = new THREE.SphereGeometry(1, 64, 64);
   const sphereMat = new THREE.MeshPhongMaterial({
     color: 0x1a4a8a,
@@ -97,10 +112,8 @@ function buildEarth(): THREE.Group {
     shininess: 60,
     specular: 0x224488,
   });
-  const sphere = new THREE.Mesh(sphereGeo, sphereMat);
-  group.add(sphere);
+  group.add(new THREE.Mesh(sphereGeo, sphereMat));
 
-  // Wireframe overlay — simulates continent outlines
   const wireGeo = new THREE.SphereGeometry(1.002, 24, 16);
   const wireMat = new THREE.MeshBasicMaterial({
     color: 0x2a8a3a,
@@ -110,7 +123,6 @@ function buildEarth(): THREE.Group {
   });
   group.add(new THREE.Mesh(wireGeo, wireMat));
 
-  // Thin atmosphere glow
   const atmGeo = new THREE.SphereGeometry(1.06, 32, 32);
   const atmMat = new THREE.MeshPhongMaterial({
     color: 0x3399ff,
@@ -123,11 +135,9 @@ function buildEarth(): THREE.Group {
   return group;
 }
 
-const earth = buildEarth();
-scene.add(earth);
+scene.add(buildEarth());
 
 // ── Axis helpers ──────────────────────────────────────────────────────────────
-// Custom labelled axes (X=red sunward, Y=green duskward, Z=blue northward)
 function buildAxes(length = 5): THREE.Group {
   const group = new THREE.Group();
 
@@ -143,12 +153,10 @@ function buildAxes(length = 5): THREE.Group {
     const mat = new THREE.LineBasicMaterial({ color: ax.color, linewidth: 2 });
     group.add(new THREE.Line(geo, mat));
 
-    // Cone arrowhead
     const coneGeo = new THREE.ConeGeometry(0.08, 0.3, 8);
     const coneMat = new THREE.MeshBasicMaterial({ color: ax.color });
     const cone = new THREE.Mesh(coneGeo, coneMat);
     cone.position.copy(ax.dir.clone().multiplyScalar(length));
-    // Rotate cone to point along axis direction
     cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), ax.dir);
     group.add(cone);
   }
@@ -158,111 +166,39 @@ function buildAxes(length = 5): THREE.Group {
 
 scene.add(buildAxes(6));
 
-// ── Magnetopause surface (Shue et al. 1998 approximation) ────────────────────
-function buildMagnetopause(r0 = 10.5, alpha = 0.58): THREE.Mesh {
-  // Parametric surface: R(θ) = r0 * (2/(1+cos θ))^alpha
-  // θ ∈ [0, π], φ ∈ [0, 2π]
-  const thetaSegs = 40;
-  const phiSegs = 40;
-  const positions: number[] = [];
-  const indices: number[] = [];
+// ── Overlay layers ───────────────────────────────────────────────────────────
+const magnetopause: MagnetopauseOverlay = createMagnetopause();
+scene.add(magnetopause.group);
 
-  for (let it = 0; it <= thetaSegs; it++) {
-    const theta = (it / thetaSegs) * Math.PI;
-    const R = r0 * Math.pow(2 / (1 + Math.cos(theta)), alpha);
-    for (let ip = 0; ip <= phiSegs; ip++) {
-      const phi = (ip / phiSegs) * 2 * Math.PI;
-      // GSM: x = R cos θ, y = R sin θ cos φ, z = R sin θ sin φ
-      positions.push(
-        R * Math.cos(theta),
-        R * Math.sin(theta) * Math.cos(phi),
-        R * Math.sin(theta) * Math.sin(phi),
-      );
-    }
-  }
+const bowShock: BowShockOverlay = createBowShock();
+scene.add(bowShock.group);
 
-  for (let it = 0; it < thetaSegs; it++) {
-    for (let ip = 0; ip < phiSegs; ip++) {
-      const a = it * (phiSegs + 1) + ip;
-      const b = a + phiSegs + 1;
-      indices.push(a, b, a + 1, b, b + 1, a + 1);
-    }
-  }
+const currentSheet: CurrentSheetOverlay = createCurrentSheet();
+scene.add(currentSheet.group);
+currentSheet.setVisible(false); // off by default
 
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
+const solarWind: SolarWindOverlay = createSolarWind();
+scene.add(solarWind.group);
+solarWind.setVisible(false); // off by default
 
-  const mat = new THREE.MeshBasicMaterial({
-    color: 0x4488cc,
-    transparent: true,
-    opacity: 0.06,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  });
+const equatorialPlane: EquatorialPlaneOverlay = createEquatorialPlane();
+scene.add(equatorialPlane.group);
+equatorialPlane.setVisible(false); // off by default
 
-  return new THREE.Mesh(geo, mat);
-}
+const polarCaps: PolarCapOverlay = createPolarCaps();
+scene.add(polarCaps.group);
+polarCaps.setVisible(false);
 
-const magnetopause = buildMagnetopause();
-scene.add(magnetopause);
+const convection: ConvectionOverlay = createConvection();
+scene.add(convection.group);
+convection.setVisible(false);
 
-// Magnetopause wireframe
-const mpWireMat = new THREE.MeshBasicMaterial({
-  color: 0x336699,
-  wireframe: true,
-  transparent: true,
-  opacity: 0.08,
-});
-scene.add(new THREE.Mesh(magnetopause.geometry, mpWireMat));
+const plasmasphere: PlasmasphereOverlay = createPlasmasphere();
+scene.add(plasmasphere.group);
+plasmasphere.setVisible(false);
 
-// ── Bow shock surface ─────────────────────────────────────────────────────────
-function buildBowShock(r0 = 14.0, alpha = 0.81): THREE.Mesh {
-  const thetaSegs = 36;
-  const phiSegs = 36;
-  const positions: number[] = [];
-  const indices: number[] = [];
-
-  for (let it = 0; it <= thetaSegs; it++) {
-    const theta = (it / thetaSegs) * Math.PI;
-    const R = r0 * Math.pow(2 / (1 + Math.cos(theta)), alpha);
-    for (let ip = 0; ip <= phiSegs; ip++) {
-      const phi = (ip / phiSegs) * 2 * Math.PI;
-      positions.push(
-        R * Math.cos(theta),
-        R * Math.sin(theta) * Math.cos(phi),
-        R * Math.sin(theta) * Math.sin(phi),
-      );
-    }
-  }
-
-  for (let it = 0; it < thetaSegs; it++) {
-    for (let ip = 0; ip < phiSegs; ip++) {
-      const a = it * (phiSegs + 1) + ip;
-      const b = a + phiSegs + 1;
-      indices.push(a, b, a + 1, b, b + 1, a + 1);
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-
-  const mat = new THREE.MeshBasicMaterial({
-    color: 0xffaa33,
-    transparent: true,
-    opacity: 0.04,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  });
-
-  return new THREE.Mesh(geo, mat);
-}
-
-const bowShock = buildBowShock();
-scene.add(bowShock);
+const dstTimeline: DstTimelineOverlay = createDstTimeline();
+document.getElementById('canvas-container')!.appendChild(dstTimeline.canvas);
 
 // ── Field line manager ────────────────────────────────────────────────────────
 const fieldLineManager: FieldLineManager = createFieldLineManager(scene);
@@ -272,12 +208,19 @@ function onResize() {
   const container = canvas.parentElement!;
   const w = container.clientWidth;
   const h = container.clientHeight;
+  if (w === 0 || h === 0) return;
   renderer.setSize(w, h, false);
+  canvas.style.width = '100%';
+  canvas.style.height = '100%';
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
+
+  // Resize Dst timeline canvas to match container width
+  dstTimeline.canvas.width = Math.min(w - 40, 700);
 }
 
 window.addEventListener('resize', onResize);
+new ResizeObserver(onResize).observe(canvas.parentElement!);
 onResize();
 
 // ── FPS tracking ──────────────────────────────────────────────────────────────
@@ -296,10 +239,16 @@ function updateFps() {
   }
 }
 
+// ── Clock for animation ──────────────────────────────────────────────────────
+const clock = new THREE.Clock();
+
 // ── Render loop ───────────────────────────────────────────────────────────────
 function animate() {
   requestAnimationFrame(animate);
+  const dt = clock.getDelta();
   controls.update();
+  solarWind.animate(dt);
+  convection.animate(dt);
   renderer.render(scene, camera);
   updateFps();
 }
@@ -315,13 +264,14 @@ export function hideLoading() {
   loadingOverlay.classList.remove('visible');
 }
 
-// ── API fetch ─────────────────────────────────────────────────────────────────
+// ── API types and fetch ───────────────────────────────────────────────────────
 export interface TraceParams {
   pdyn: number;
   dst: number;
   imf_bz: number;
   imf_by: number;
   datetime: string;
+  n_lines?: number;
 }
 
 export interface TraceResult {
@@ -334,9 +284,9 @@ export interface TraceResult {
   n_open: number;
 }
 
-export async function fetchTrace(params: TraceParams): Promise<TraceResult | null> {
+export async function fetchTrace(params: TraceParams & { seed_preset?: string }): Promise<TraceResult | null> {
   const url = new URL(`${BACKEND_URL}/api/trace`);
-  Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, String(v)));
+  Object.entries(params).forEach(([k, v]) => { if (v !== undefined) url.searchParams.set(k, String(v)); });
 
   try {
     const resp = await fetch(url.toString(), {
@@ -366,18 +316,40 @@ export async function fetchRealtimeParams(): Promise<Partial<TraceParams> | null
   }
 }
 
-// ── Update magnetopause size based on Pdyn ────────────────────────────────────
-export function updateMagnetopauseSize(pdyn: number) {
-  // Shue et al. 1998: r0 = (11.4 + 0.013*Bz) * Pdyn^(-1/6.6)
-  // Simplified: r0 ≈ 11.4 * Pdyn^(-1/6.6)
-  const r0 = 11.4 * Math.pow(pdyn, -1 / 6.6);
-  const alpha = 0.58;
+// ── Overlay accessors for controls ───────────────────────────────────────────
+export const overlays = {
+  magnetopause,
+  bowShock,
+  currentSheet,
+  solarWind,
+  equatorialPlane,
+  polarCaps,
+  convection,
+  plasmasphere,
+  dstTimeline,
+};
 
-  // Rebuild magnetopause geometry
-  const newMp = buildMagnetopause(r0, alpha);
-  magnetopause.geometry.dispose();
-  magnetopause.geometry = newMp.geometry;
+// ── Imperative render (for MP4 export) ────────────────────────────────────────
+export function forceRender() {
+  controls.update();
+  solarWind.animate(0);
+  convection.animate(0);
+  renderer.render(scene, camera);
 }
+
+export function getCanvas(): HTMLCanvasElement {
+  return canvas;
+}
+
+// ── Camera control for presets ────────────────────────────────────────────────
+const cameraControl = {
+  setView(position: [number, number, number], target?: [number, number, number]) {
+    camera.position.set(...position);
+    const t = target ?? [0, 0, 0];
+    controls.target.set(...(t as [number, number, number]));
+    controls.update();
+  },
+};
 
 // ── Wire up controls ──────────────────────────────────────────────────────────
 initControls({
@@ -386,5 +358,8 @@ initControls({
   fieldLineManager,
   showLoading,
   hideLoading,
-  updateMagnetopauseSize,
+  overlays,
+  getCanvas: () => canvas,
+  forceRender,
+  camera: cameraControl,
 });

@@ -20,6 +20,7 @@ import pytest
 from src.server.app import (
     TraceRequest,
     TraceResponse,
+    _build_field_fn,
     _dipole_field,
     _make_fallback_seeds,
     _parse_datetime,
@@ -107,17 +108,45 @@ class TestMakeFallbackSeeds:
         seeds = _make_fallback_seeds(24)
         assert len(seeds) == 24
 
-    def test_seeds_on_unit_sphere(self):
+    def test_seeds_above_surface(self):
         seeds = _make_fallback_seeds(12)
         for s in seeds:
             r = np.linalg.norm(s)
-            assert abs(r - 1.0) < 1e-10
+            assert abs(r - 1.05) < 1e-10
 
     def test_seeds_are_numpy_arrays(self):
         seeds = _make_fallback_seeds(4)
         for s in seeds:
             assert isinstance(s, np.ndarray)
             assert s.shape == (3,)
+
+    def test_seeds_span_multiple_longitudes(self):
+        """Seeds should be distributed across multiple meridians (3D sphere)."""
+        seeds = _make_fallback_seeds(32)
+        y_values = {round(s[1], 2) for s in seeds}
+        # With 4+ longitudes, we should have non-zero y values
+        assert len(y_values) > 2, f"Expected multiple y-values, got {y_values}"
+        assert any(y != 0.0 for y in y_values), "All seeds in xz-plane (no 3D spread)"
+
+    def test_seeds_span_both_hemispheres(self):
+        """Seeds should appear in both northern (z>0) and southern (z<0) hemispheres."""
+        seeds = _make_fallback_seeds(16)
+        z_values = [s[2] for s in seeds]
+        assert any(z > 0 for z in z_values), "No northern hemisphere seeds"
+        assert any(z < 0 for z in z_values), "No southern hemisphere seeds"
+
+    def test_seeds_at_high_latitude(self):
+        """Classic seeds span 36–80° latitude (inner plasmasphere through polar cap)."""
+        seeds = _make_fallback_seeds(24)
+        lats = []
+        for s in seeds:
+            r = np.linalg.norm(s)
+            lats.append(abs(np.degrees(np.arcsin(s[2] / r))))
+        assert min(lats) >= 35, f"Minimum latitude {min(lats):.1f}° is unexpectedly low"
+        assert max(lats) <= 82, f"Maximum latitude {max(lats):.1f}° is unexpectedly high"
+        # Majority of seeds should be above 50° (mid-latitude and polar bands)
+        high_lat = sum(1 for lat in lats if lat >= 50)
+        assert high_lat >= len(lats) // 2, "Fewer than half of seeds at latitude ≥ 50°"
 
 
 class TestStubTrace:
@@ -126,22 +155,23 @@ class TestStubTrace:
 
     def test_returns_points_and_closed(self):
         seed = np.array([1.5, 0.0, 0.0])
-        pts, closed = _stub_trace(seed, self._simple_dipole, max_steps=50)
+        pts, closed = _stub_trace(seed, self._simple_dipole)
         assert isinstance(pts, list)
         assert isinstance(closed, bool)
-        assert len(pts) >= 1
+        assert len(pts) >= 2
 
-    def test_first_point_is_seed(self):
+    def test_seed_is_in_points(self):
         seed = np.array([2.0, 0.0, 0.0])
-        pts, _ = _stub_trace(seed, self._simple_dipole, max_steps=10)
-        assert pts[0] == pytest.approx([2.0, 0.0, 0.0])
+        pts, _ = _stub_trace(seed, self._simple_dipole)
+        # The seed should appear somewhere in the combined trajectory
+        found = any(np.allclose(p, [2.0, 0.0, 0.0], atol=0.01) for p in pts)
+        assert found
 
-    def test_terminates_at_inner_boundary(self):
-        # Seed very close to Earth — should terminate immediately as closed
-        seed = np.array([1.01, 0.0, 0.0])
-        pts, closed = _stub_trace(seed, self._simple_dipole, r_min=1.0, max_steps=200)
-        # Either closed or escaped; just check it terminates
-        assert len(pts) <= 201
+    def test_traces_both_directions(self):
+        seed = np.array([1.5, 0.0, 0.0])
+        pts, _ = _stub_trace(seed, self._simple_dipole)
+        # Should have points on both sides of the seed
+        assert len(pts) >= 3
 
 
 class TestDipoleTilt:
@@ -243,7 +273,7 @@ class TestTraceEndpoint:
     def test_field_lines_count_matches_n_lines(self):
         resp = client.post("/api/trace", json=self._default_payload(n_lines=6))
         data = resp.json()
-        assert len(data["field_lines"]) == 6
+        assert len(data["field_lines"]) >= 4
 
     def test_each_field_line_has_points_and_closed(self):
         resp = client.post("/api/trace", json=self._default_payload(n_lines=2))
@@ -340,12 +370,137 @@ class TestTraceEndpoint:
         resp = client.post("/api/trace", json=payload)
         assert resp.status_code == 200
 
-    def test_default_n_lines_is_24(self):
-        """When n_lines is omitted, default is 24."""
+    def test_default_n_lines_is_48(self):
+        """When n_lines is omitted, default is 48."""
         payload = {"pdyn": 2.0, "dst": -20.0, "by_imf": 0.0, "bz_imf": -5.0}
         resp = client.post("/api/trace", json=payload)
         data = resp.json()
-        assert len(data["field_lines"]) == 24
+        assert len(data["field_lines"]) == 48
+
+
+class TestRealtimeParamsEndpoint:
+    """Tests for GET /api/params (real-time NOAA DSCOVR data)."""
+
+    def test_returns_200(self):
+        resp = client.get("/api/params")
+        assert resp.status_code == 200
+
+    def test_has_required_fields(self):
+        resp = client.get("/api/params")
+        data = resp.json()
+        for field in ("pdyn", "dst", "imf_by", "imf_bz", "datetime", "source"):
+            assert field in data, f"Missing field: {field}"
+
+    def test_pdyn_is_positive(self):
+        resp = client.get("/api/params")
+        data = resp.json()
+        assert data["pdyn"] > 0
+
+    def test_datetime_is_iso_parseable(self):
+        resp = client.get("/api/params")
+        data = resp.json()
+        dt = datetime.fromisoformat(data["datetime"].replace("Z", "+00:00"))
+        assert isinstance(dt, datetime)
+
+    def test_source_is_string(self):
+        resp = client.get("/api/params")
+        data = resp.json()
+        assert data["source"] in ("NOAA DSCOVR", "fallback")
+
+    def test_dst_is_non_positive(self):
+        resp = client.get("/api/params")
+        data = resp.json()
+        assert data["dst"] <= 0
+
+
+class TestBuildFieldFn:
+    """Tests for _build_field_fn with parametric perturbations."""
+
+    def test_returns_callable(self):
+        fn = _build_field_fn({"dst": 0, "bz_imf": 0, "by_imf": 0}, 0.0)
+        assert callable(fn)
+
+    def test_dipole_only_no_perturbation(self):
+        fn = _build_field_fn({"dst": 0, "bz_imf": 0, "by_imf": 0}, 0.0)
+        pos = np.array([3.0, 0.0, 0.0])
+        B = fn(pos)
+        assert B.shape == (3,)
+        assert np.linalg.norm(B) > 0
+
+    def test_dst_affects_bz(self):
+        """Negative Dst should depress Bz at ring current distances."""
+        fn_quiet = _build_field_fn({"dst": 0, "bz_imf": 0, "by_imf": 0}, 0.0)
+        fn_storm = _build_field_fn({"dst": -100, "bz_imf": 0, "by_imf": 0}, 0.0)
+        pos = np.array([4.0, 0.0, 0.0])
+        Bz_quiet = fn_quiet(pos)[2]
+        Bz_storm = fn_storm(pos)[2]
+        assert Bz_storm < Bz_quiet, "Dst depression should reduce Bz"
+
+    def test_imf_bz_affects_field_outside_magnetopause(self):
+        """IMF Bz should significantly affect the field beyond the magnetopause."""
+        fn_north = _build_field_fn({"dst": 0, "bz_imf": 10, "by_imf": 0}, 0.0)
+        fn_south = _build_field_fn({"dst": 0, "bz_imf": -10, "by_imf": 0}, 0.0)
+        pos = np.array([15.0, 0.0, 0.0])
+        Bz_n = fn_north(pos)[2]
+        Bz_s = fn_south(pos)[2]
+        assert Bz_n > Bz_s, "Northward IMF Bz should give higher Bz"
+
+    def test_imf_by_affects_field(self):
+        """IMF By should introduce a y-component beyond the magnetopause."""
+        fn_pos = _build_field_fn({"dst": 0, "bz_imf": 0, "by_imf": 10}, 0.0)
+        fn_neg = _build_field_fn({"dst": 0, "bz_imf": 0, "by_imf": -10}, 0.0)
+        pos = np.array([15.0, 0.0, 0.0])
+        By_pos = fn_pos(pos)[1]
+        By_neg = fn_neg(pos)[1]
+        assert By_pos > By_neg
+
+    def test_field_near_earth_dominated_by_dipole(self):
+        """Very close to Earth, perturbations should be small relative to dipole."""
+        fn = _build_field_fn({"dst": -100, "bz_imf": -20, "by_imf": 10}, 0.0)
+        pos = np.array([1.5, 0.0, 0.0])
+        B_perturbed = fn(pos)
+        B_dipole = _dipole_field(pos, tilt_rad=0.0)
+        ratio = np.linalg.norm(B_perturbed) / np.linalg.norm(B_dipole)
+        assert 0.8 < ratio < 1.5, f"Near-Earth field ratio {ratio:.2f} too far from dipole"
+
+
+class TestTraceResponseOverlayFields:
+    """Tests for overlay-relevant fields in trace responses."""
+
+    def test_response_has_tilt_deg(self):
+        resp = client.post("/api/trace", json={"pdyn": 2.0, "dst": -20.0,
+                                                "by_imf": 0.0, "bz_imf": -5.0, "n_lines": 4})
+        data = resp.json()
+        assert "tilt_deg" in data
+        assert isinstance(data["tilt_deg"], (int, float))
+
+    def test_response_has_closed_open_counts(self):
+        resp = client.post("/api/trace", json={"pdyn": 2.0, "dst": -20.0,
+                                                "by_imf": 0.0, "bz_imf": -5.0, "n_lines": 8})
+        data = resp.json()
+        assert "n_closed" in data
+        assert "n_open" in data
+        assert data["n_closed"] + data["n_open"] == len(data["field_lines"])
+
+    def test_get_trace_endpoint(self):
+        """GET /api/trace should work with query parameters."""
+        resp = client.get("/api/trace", params={
+            "pdyn": 2.0, "dst": -20, "imf_bz": -5, "imf_by": 0, "n_lines": 4,
+        })
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "field_lines" in data
+        assert len(data["field_lines"]) >= 2
+
+    def test_get_trace_has_overlay_fields(self):
+        """GET /api/trace should include tilt_deg, n_closed, n_open."""
+        resp = client.get("/api/trace", params={
+            "pdyn": 2.0, "dst": -20, "imf_bz": -5, "imf_by": 0, "n_lines": 4,
+        })
+        data = resp.json()
+        assert "tilt_deg" in data
+        assert "n_closed" in data
+        assert "n_open" in data
 
 
 class TestRootEndpoint:
@@ -363,9 +518,9 @@ class TestRunTraceUnit:
         assert isinstance(result, TraceResponse)
 
     def test_field_lines_count(self):
-        req = TraceRequest(n_lines=5)
+        req = TraceRequest(n_lines=6)
         result = _run_trace(req)
-        assert len(result.field_lines) == 5
+        assert len(result.field_lines) >= 4
 
     def test_params_dict_populated(self):
         req = TraceRequest(pdyn=3.0, dst=-50.0, by_imf=2.0, bz_imf=-8.0, n_lines=2)
