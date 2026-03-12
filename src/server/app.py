@@ -822,83 +822,101 @@ async def get_realtime_params() -> JSONResponse:
     """
     Return current real-time solar wind parameters.
 
-    Tries to fetch from NOAA DSCOVR real-time feed.  Falls back to
-    reasonable quiet-time defaults if the fetch fails.
+    Fetches from three NOAA SWPC JSON feeds in parallel:
+      - DSCOVR plasma  (1-min, ~15 min latency) → Pdyn
+      - DSCOVR mag     (1-min, ~15 min latency) → By, Bz IMF
+      - Kyoto Dst      (1-hr,  ~1-6 hr latency) → actual Dst index
+
+    Falls back to reasonable quiet-time defaults if all fetches fail.
+    Dst falls back to the Bz proxy (Dst ≈ 7·Bz) only if the Kyoto feed fails.
     """
     now_iso = datetime.now(tz=timezone.utc).isoformat()
 
-    # Try fetching real-time data from NOAA DSCOVR JSON feed
     try:
         import urllib.request
 
-        # DSCOVR real-time plasma data (last 2 hours, 1-min resolution)
         plasma_url = "https://services.swpc.noaa.gov/products/solar-wind/plasma-2-hour.json"
-        mag_url = "https://services.swpc.noaa.gov/products/solar-wind/mag-2-hour.json"
+        mag_url    = "https://services.swpc.noaa.gov/products/solar-wind/mag-2-hour.json"
+        dst_url    = "https://services.swpc.noaa.gov/products/kyoto-dst.json"
 
-        # Fetch both feeds with a short timeout
         def _fetch_json(url: str) -> list:
             req = urllib.request.Request(url, headers={"User-Agent": "tsyganenko-viz/0.1"})
             with urllib.request.urlopen(req, timeout=5) as resp:
                 return json.loads(resp.read().decode())
 
         loop = asyncio.get_running_loop()
-        plasma_data, mag_data = await asyncio.gather(
+        plasma_data, mag_data, dst_data = await asyncio.gather(
             loop.run_in_executor(None, _fetch_json, plasma_url),
             loop.run_in_executor(None, _fetch_json, mag_url),
+            loop.run_in_executor(None, _fetch_json, dst_url),
+            return_exceptions=True,
         )
 
-        # Parse latest valid entry from plasma data
-        # Format: [time_tag, density, speed, temperature]
+        # ── Pdyn from plasma ───────────────────────────────────────────────
+        # Format: [time_tag, density (n/cm³), speed (km/s), temperature]
         pdyn = 2.0
-        for row in reversed(plasma_data[1:]):
-            try:
-                density = float(row[1])  # n/cm^3
-                speed = float(row[2])    # km/s
-                # Dynamic pressure: Pdyn = 1.6726e-6 * n * v^2 (nPa)
-                pdyn = 1.6726e-6 * density * speed * speed
-                break
-            except (ValueError, TypeError, IndexError):
-                continue
+        if not isinstance(plasma_data, Exception):
+            for row in reversed(plasma_data[1:]):
+                try:
+                    density = float(row[1])
+                    speed   = float(row[2])
+                    pdyn = 1.6726e-6 * density * speed * speed
+                    break
+                except (ValueError, TypeError, IndexError):
+                    continue
 
-        # Parse latest valid entry from mag data
-        # Format: [time_tag, bx_gsm, by_gsm, bz_gsm, lon_gsm, lat_gsm, bt]
+        # ── IMF By, Bz from magnetometer ───────────────────────────────────
+        # Format: [time_tag, Bx_gsm, By_gsm, Bz_gsm, lon, lat, Bt]
         imf_by = 0.0
         imf_bz = -2.0
-        for row in reversed(mag_data[1:]):
-            try:
-                imf_by = float(row[2])  # By GSM
-                imf_bz = float(row[3])  # Bz GSM
-                break
-            except (ValueError, TypeError, IndexError):
-                continue
+        if not isinstance(mag_data, Exception):
+            for row in reversed(mag_data[1:]):
+                try:
+                    imf_by = float(row[2])
+                    imf_bz = float(row[3])
+                    break
+                except (ValueError, TypeError, IndexError):
+                    continue
 
-        # Dst: NOAA doesn't provide real-time Dst easily via JSON.
-        # Use a rough estimate from Bz: Dst ≈ 10 * Bz for moderate storms
-        dst_est = min(0.0, imf_bz * 7.0)
+        # ── Dst from Kyoto WDC via NOAA (1-hr cadence, observed) ──────────
+        # Format: [time_tag, dst]  — values are strings, may be None/'null'
+        dst_source = "proxy"
+        dst = min(0.0, imf_bz * 7.0)   # fallback proxy
+        if not isinstance(dst_data, Exception):
+            for row in reversed(dst_data[1:]):
+                try:
+                    val = row[1]
+                    if val is None or str(val).strip() in ("", "null", "None"):
+                        continue
+                    dst = float(val)
+                    dst_source = "Kyoto/NOAA"
+                    break
+                except (ValueError, TypeError, IndexError):
+                    continue
 
         logger.info(
-            "Real-time params: Pdyn=%.1f Dst≈%.0f By=%.1f Bz=%.1f",
-            pdyn, dst_est, imf_by, imf_bz,
+            "Real-time params: Pdyn=%.1f Dst=%.0f (%s) By=%.1f Bz=%.1f",
+            pdyn, dst, dst_source, imf_by, imf_bz,
         )
 
         return JSONResponse({
-            "pdyn": round(pdyn, 2),
-            "dst": round(dst_est, 0),
-            "imf_by": round(imf_by, 2),
-            "imf_bz": round(imf_bz, 2),
+            "pdyn":    round(pdyn, 2),
+            "dst":     round(dst, 0),
+            "imf_by":  round(imf_by, 2),
+            "imf_bz":  round(imf_bz, 2),
             "datetime": now_iso,
-            "source": "NOAA DSCOVR",
+            "source":  f"NOAA DSCOVR + Dst:{dst_source}",
         })
 
     except Exception as exc:
         logger.warning("Real-time fetch failed (%s), returning defaults", exc)
         return JSONResponse({
-            "pdyn": 2.0,
-            "dst": -10.0,
-            "imf_by": 0.0,
-            "imf_bz": -2.0,
+            "pdyn":    2.0,
+            "dst":     -10.0,
+            "imf_by":  0.0,
+            "imf_bz":  -2.0,
             "datetime": now_iso,
-            "source": "fallback",
+            "source":  "fallback",
         })
 
 

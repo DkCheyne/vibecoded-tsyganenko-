@@ -1,7 +1,10 @@
 # Project Specification: GPU-Accelerated Tsyganenko Magnetosphere Simulation
 
-> **Status**: Draft v1.0  
-> **Scope**: Full-stack scientific simulation — real-time data ingestion, GPU compute, 3D web visualization, and research-grade documentation.  
+> **Status**: Substantially implemented (v0.1.0). The backend, frontend, field model integration, and test suite are all working. See Section 13.2 for the current run command.
+>
+> _Original draft: v1.0. Some planned components (TS04 GPU, binary WebSocket, LaTeX report) remain future work. The WebSocket endpoint exists but the deployed system uses JSON REST. GPU tracer is implemented via PyTorch/ROCm._
+>
+> **Scope**: Full-stack scientific simulation — real-time data ingestion, GPU compute, 3D web visualization, and research-grade documentation.
 > **Target agent router tasks**: `doc_spec`, `implement_code`, `gpu_kernels`, `viz`, `verification`, `architecture`, `research`
 
 ---
@@ -353,21 +356,28 @@ Fallback: WebGL2 renderer for browsers without WebGPU support.
 
 ### 7.4 Deliverables
 
-| File | Description |
-|---|---|
-| `src/web/index.html` | Entry point |
-| `src/web/src/main.ts` | Application bootstrap, Three.js scene setup |
-| `src/web/src/renderer.ts` | WebGPU/WebGL renderer initialization |
-| `src/web/src/streamlines.ts` | Streamline geometry builder from binary data |
-| `src/web/src/earth.ts` | Earth sphere with textures |
-| `src/web/src/boundaries.ts` | Magnetopause and bow shock surface meshes |
-| `src/web/src/ui/panel.ts` | Parameter sidebar panel |
-| `src/web/src/ui/colorbar.ts` | Field magnitude color bar |
-| `src/web/src/ws-client.ts` | WebSocket client, binary unpacker |
-| `src/web/src/shaders/` | Custom WGSL shaders for field line rendering |
-| `src/web/package.json` | Dependencies (three, vite, typescript) |
-| `src/web/tsconfig.json` | TypeScript configuration |
-| `src/web/vite.config.ts` | Vite build configuration |
+> **Implementation status.** The files below reflect the system as built. Some planned files were consolidated or replaced; the actual source tree is listed here.
+
+| File | Status | Description |
+|---|---|---|
+| `src/web/index.html` | Built | Entry point, sidebar layout, all controls |
+| `src/web/src/main.ts` | Built | Scene bootstrap: Three.js, Earth, axes, star field, OrbitControls, render loop |
+| `src/web/src/fieldlines.ts` | Built | Field line rendering: topology/L-shell/field-strength color modes, `FieldLineManager` |
+| `src/web/src/controls.ts` | Built | All UI wiring: sliders, seed presets, camera presets, overlays, animation, real-time data |
+| `src/web/src/overlays.ts` | Built | All overlay layers: magnetopause, bow shock, current sheet, solar wind, equatorial plane, polar caps, Dst timeline |
+| `src/web/src/export-mp4.ts` | Built | Client-side MP4 export (WebCodecs/H.264 + mp4-muxer) |
+| `src/web/src/mock-backend.ts` | Built | Development mock backend for local testing without Python server |
+| `src/web/package.json` | Built | Dependencies (three, vite, typescript, mp4-muxer) |
+| `src/web/tsconfig.json` | Built | TypeScript configuration |
+| `src/web/vite.config.ts` | Built | Vite build configuration |
+| `src/web/src/renderer.ts` | Not built | Planned WebGPU/WebGL renderer — consolidated into main.ts |
+| `src/web/src/streamlines.ts` | Not built | Planned binary streamline builder — superseded by fieldlines.ts (JSON) |
+| `src/web/src/earth.ts` | Not built | Planned separate Earth module — consolidated into main.ts |
+| `src/web/src/boundaries.ts` | Not built | Planned separate boundaries module — consolidated into overlays.ts |
+| `src/web/src/ui/panel.ts` | Not built | Planned UI panel module — consolidated into controls.ts |
+| `src/web/src/ui/colorbar.ts` | Not built | Planned color bar — not yet implemented |
+| `src/web/src/ws-client.ts` | Not built | Planned binary WebSocket client — system uses fetch JSON REST |
+| `src/web/src/shaders/` | Not built | Planned WGSL shaders — system uses Three.js WebGL renderer |
 
 ---
 
@@ -549,32 +559,30 @@ tsyganenko/
 │   │   └── schemas.py                # Pydantic request/response models
 │   │
 │   └── web/
-│       ├── index.html
-│       ├── package.json
+│       ├── index.html                # Entry point, full sidebar/controls layout
+│       ├── package.json              # npm deps: three, vite, typescript, mp4-muxer
+│       ├── package-lock.json
 │       ├── tsconfig.json
 │       ├── vite.config.ts
+│       ├── dist/                     # Vite build output (gitignored)
 │       └── src/
-│           ├── main.ts               # Scene bootstrap
-│           ├── renderer.ts           # WebGPU / WebGL setup
-│           ├── streamlines.ts        # Streamline geometry from binary
-│           ├── earth.ts              # Earth model
-│           ├── boundaries.ts         # Magnetopause, bow shock
-│           ├── ws-client.ts          # WebSocket binary client
-│           ├── ui/
-│           │   ├── panel.ts          # Sidebar controls
-│           │   └── colorbar.ts       # Field magnitude legend
-│           └── shaders/
-│               └── fieldline.wgsl    # Custom field line shader
+│           ├── main.ts               # Scene bootstrap, Earth, axes, star field, render loop
+│           ├── fieldlines.ts         # Field line rendering, 3 color modes, FieldLineManager
+│           ├── controls.ts           # All UI wiring: sliders, presets, animation, real-time
+│           ├── overlays.ts           # 7 overlay layers (magnetopause, bow shock, etc.)
+│           ├── export-mp4.ts         # Client-side MP4 export (WebCodecs/H.264)
+│           └── mock-backend.ts       # Dev mock backend (no Python server needed)
 │
 ├── tests/
 │   ├── conftest.py                   # Shared fixtures, GPU skip markers
-│   ├── test_ingest.py
-│   ├── test_igrf.py
-│   ├── test_t96.py
-│   ├── test_ts04.py
-│   ├── test_tracer.py
-│   ├── test_coords.py
-│   └── test_api.py
+│   ├── test_server.py                # Server integration tests (REST endpoints)
+│   ├── test_visualization_physics.py # 35 physics tests (magnetopause, bow shock, coloring, seeds)
+│   ├── test_tsyganenko.py            # T96/geopack integration (requires PyTorch + geopack)
+│   ├── test_ingest.py                # (planned)
+│   ├── test_igrf.py                  # (planned)
+│   ├── test_t96.py                   # (planned)
+│   ├── test_tracer.py                # (planned)
+│   └── test_coords.py                # (planned)
 │
 ├── bench/
 │   ├── bench_trace.py                # Throughput benchmarks
@@ -733,18 +741,25 @@ Phases that share no dependencies may be executed in parallel by the agent syste
 ### 13.2 Running the System
 
 ```bash
-# Install Python dependencies
+# Activate the virtual environment
+source .venv/bin/activate
+
+# Install Python dependencies (first time only)
 pip install -r requirements.txt
 
-# Install frontend dependencies
-cd src/web && npm install && cd ../..
+# Install and build the frontend (first time, or after source changes)
+cd src/web && npm install && npm run build && cd ../..
 
-# Start the server (serves API + frontend)
-python -m src.server.app
+# Start the server (serves API + built frontend at /)
+uvicorn src.server.app:app --host 0.0.0.0 --port 8000
 
 # Open in browser
-# → http://localhost:8080
+# → http://localhost:8000
 ```
+
+> **Port note.** The server runs on port **8000**, not 8080. The `TSYG_PORT` environment variable in Section 13.1 is a planned configuration option; the current implementation uses uvicorn's `--port` flag directly.
+
+> **Frontend rebuild.** After editing any TypeScript source in `src/web/src/`, run `cd src/web && npm run build`. The Vite build hashes the asset filenames; a server restart is required after rebuilding so FastAPI serves the new hashed filenames.
 
 ### 13.3 Running Tests
 

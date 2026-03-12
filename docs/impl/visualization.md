@@ -52,9 +52,15 @@ Equation (1) is implemented in the tracer subsystem; this visualization document
 
 ---
 
-## 2. Architecture: FastAPI backend + WebGPU/Three.js frontend via WebSocket
+## 2. Architecture: FastAPI backend + Three.js frontend
 
-### 2.1 Motivation: why WebSocket streaming rather than REST polling
+### 2.1 Implemented transport: JSON REST
+
+> **Implementation note.** The deployed system uses a **JSON REST** transport rather than the binary WebSocket protocol specified in Sections 4–5 of this document. The frontend calls `GET /api/trace` (or `POST /api/trace`) with solar wind parameters as query/body fields; the backend returns a JSON object containing the full array of field line point sequences and metadata. This is simpler to develop, debug, and test than binary WebSocket streaming, and the payload sizes are manageable for interactive use (typically 200–800 KB for 48 lines with the real T96 model).
+>
+> The WebSocket endpoint `/ws/stream` is also implemented and accepts the same JSON parameters, returning the same JSON response format. It provides a persistent connection with keepalive pings and is used in the mock-backend (`src/web/src/mock-backend.ts`) for development. The binary protocol described in Sections 4–5 remains the target architecture for high-throughput streaming and is specified here as the implementation contract for future work.
+
+### 2.2 Motivation: why WebSocket streaming is the target architecture
 
 Interactive magnetospheric visualization requires frequent updates of geometry as parameters change (e.g., $P_{\mathrm{dyn}}$, IMF, Dst). A REST polling model forces the client to request updates at a fixed cadence and encourages verbose JSON payloads. A WebSocket stream supports:
 - low-latency push of new trace batches,
@@ -64,35 +70,35 @@ Interactive magnetospheric visualization requires frequent updates of geometry a
 
 This architecture aligns with the project’s real-time goals in [`project_spec.md`](../../project_spec.md) and the need to trace many independent field lines in parallel (Tsyganenko, 1995; Tsyganenko & Sitnov, 2005).
 
-### 2.2 Component diagram and responsibilities
+### 2.3 Component diagram and responsibilities
 
-**Backend (Python / FastAPI).**
-- Maintains the current parameter state $\mathbf{p}=(P_{\mathrm{dyn}},B_y^{\mathrm{IMF}},B_z^{\mathrm{IMF}},\mathrm{Dst},\psi,\ldots)$ (Tsyganenko, 1995; Hapgood, 1992).
-- Generates seed points (configurable sets: ionospheric footpoints, equatorial plane, custom).
+**Backend (Python / FastAPI, `src/server/app.py`).**
+- Runs on port 8000, serving both the REST API and the built frontend.
+- Accepts parameters $\mathbf{p}=(P_{\mathrm{dyn}},B_y^{\mathrm{IMF}},B_z^{\mathrm{IMF}},\mathrm{Dst},\psi,\ldots)$ per request (Tsyganenko, 1995; Hapgood, 1992).
+- Generates seed points via seven named presets (Section 14).
 - Traces field lines using the tracer engine (see [Field Line Tracing](../theory/field_line_tracing.md)).
-- Packs trace results into a binary message format (Section 4).
-- Streams messages over `/ws/stream` (WebSocket endpoint).
+- Returns JSON with field line point arrays and topology metadata.
+- Optionally streams JSON over `/ws/stream` (WebSocket endpoint).
 
-**Frontend (TypeScript / Three.js).**
-- Establishes a WebSocket connection to the backend.
-- Parses binary messages into typed arrays (`Float32Array`, `Uint32Array`).
-- Updates GPU buffers (WebGPU preferred; WebGL2 fallback).
-- Renders field lines as line segments or tubes.
-- Provides UI controls (sliders, dropdowns) that send parameter updates to the backend.
+**Frontend (TypeScript / Three.js, built with Vite to `src/web/dist/`).**
+- Single-page application served as static files from the FastAPI server at `GET /`.
+- Sends `GET /api/trace` requests (fetch API) with parameter form data.
+- Parses JSON response; updates `FieldLineManager` with new geometry.
+- Renders field lines as `THREE.Line` objects using `BufferGeometry`.
+- Provides UI controls (sliders, dropdowns, toggles) that trigger new trace requests.
 
-### 2.3 Dataflow and timing model
+### 2.4 Dataflow and timing model
 
-Let an “update” be one complete batch of $L$ field lines. The end-to-end latency is approximately:
+Let an "update" be one complete batch of $L$ field lines. The end-to-end latency is approximately:
 $$
 T_{\mathrm{update}} \approx T_{\mathrm{trace}} + T_{\mathrm{pack}} + T_{\mathrm{tx}} + T_{\mathrm{parse}} + T_{\mathrm{gpu}}.
 \tag{2}
 $$
-**Source:** General pipeline decomposition; the need for interactive tracing is motivated by Tsyganenko (1995) parameter dependence and the real-time visualization goal in `project_spec.md`.  
-Equation (2) is an engineering performance model rather than a physics equation; it is included to define measurable components.
+**Source:** General pipeline decomposition; the need for interactive tracing is motivated by Tsyganenko (1995) parameter dependence and the real-time visualization goal in `project_spec.md`.
 
-A practical interactive target is to keep $T_{\mathrm{update}} \lesssim 0.2\ \mathrm{s}$ for “parameter scrubbing” (5 Hz geometry refresh) while maintaining $f_{\mathrm{target}}\approx 60\ \mathrm{Hz}$ for camera motion and scene interaction (render loop decoupled from trace updates).
+With the deployed JSON REST path: $T_{\mathrm{trace}} \approx 135\,\mathrm{ms}$ (48 lines, CPU RK45 + geopack), $T_{\mathrm{tx}} \approx 1$–$5\,\mathrm{ms}$ (localhost), and $T_{\mathrm{parse}} \approx 5$–$10\,\mathrm{ms}$ (JSON parse + Three.js buffer upload). GPU tracer reduces $T_{\mathrm{trace}}$ to approximately 5 ms on cache hit.
 
-### 2.4 Control-plane vs data-plane messages
+### 2.5 Control-plane vs data-plane messages
 
 We separate messages into:
 - **Control-plane**: small JSON or compact binary messages for parameter updates, UI state, and acknowledgments.
@@ -374,10 +380,11 @@ where $B_{\min}$ and $B_{\max}$ are chosen from the current batch (or fixed UI s
 
 ### 7.2 Open vs closed styling
 
-Topology class from the metadata table is used to style lines:
-- **Closed**: solid, higher opacity.
-- **Open-north / open-south**: dashed or lower opacity; optionally different hues to indicate hemisphere.
-- **Unknown**: neutral gray.
+**Topology mode is the default coloring mode.** Lines are colored by open/closed classification as determined by each trace endpoint's radial distance:
+- **Closed** (both footpoints at $r < 1.5\,R_E$): blue (hex `0x4488ff`), opacity 0.65.
+- **Open** (one or both endpoints at large $r$): red (hex `0xff4444`), opacity 0.55.
+
+**Implementation:** `src/web/src/fieldlines.ts` — `COLOR_CLOSED`, `COLOR_OPEN` constants and `buildLine()` function in the `topology` branch. The `colorMode` state variable defaults to `'topology'` at creation.
 
 This is a visualization of connectivity, which is a primary scientific output of field-line tracing (Tsyganenko, 2002). If magnetopause intersection is used as an “open” criterion, the magnetopause surface should be consistent with the model context (often Shue et al., 1998 paired with Tsyganenko models).
 
@@ -577,17 +584,21 @@ Visible only during animation playback when toggled on.
 
 ## 12. Field line coloring modes
 
-Two coloring modes are available via a dropdown selector in the sidebar.
+Three coloring modes are available via a dropdown selector in the sidebar. The active mode is stored in the `FieldLineManager` and applied on the next `update()` call or immediately via `setColorMode()`, which triggers a geometry rebuild without a new network request.
 
 ### 12.1 Topology mode (default)
 
-Lines are colored by open/closed classification:
-- **Closed** (both footpoints at $r < 1.5\,R_E$): blue, opacity 0.65.
-- **Open** (one or both endpoints at large $r$): red, opacity 0.55.
+Lines are colored by open/closed classification derived from tracer endpoint radii:
+- **Closed** (both footpoints at $r < 1.5\,R_E$): blue (hex `0x4488ff`), opacity 0.65.
+- **Open** (one or both endpoints at large $r$): red (hex `0xff4444`), opacity 0.55.
+
+All lines within a single draw call share one `LineBasicMaterial`; the color is uniform per line object. This mode has the lowest GPU overhead: one material per line, no per-vertex attribute buffers.
+
+**Implementation:** `src/web/src/fieldlines.ts` — `COLOR_CLOSED`, `COLOR_OPEN`, `buildLine()` `topology` branch.
 
 ### 12.2 L-shell mode
 
-Lines are colored by their equatorial crossing distance (L-shell), estimated as the radial distance $r$ at the point along the field line where $|z|$ is minimized. The L-value is mapped to a perceptually smooth gradient:
+Lines are colored by their equatorial crossing distance (L-shell value), estimated as the maximum radial distance $r$ among all vertices that share the minimum $|z|$ along the field line — a two-accumulator algorithm that correctly handles both dipole-crossing closed lines and open lines that never reach $|z|<0.5\,R_E$. The L-value is mapped to a perceptually smooth gradient using HSL interpolation across five breakpoints:
 
 | L range | Color |
 |---|---|
@@ -595,9 +606,27 @@ Lines are colored by their equatorial crossing distance (L-shell), estimated as 
 | 5–10 $R_E$ (mid magnetosphere) | Green → yellow |
 | 10–19+ $R_E$ (outer / open) | Orange → red |
 
-The mapping uses HSL interpolation across five breakpoints with opacity 0.7.
+Opacity is 0.7 across all L-shell lines. The mapping function uses a normalized parameter $t = \mathrm{clamp}((L-1)/18,\,0,\,1)$ mapped through five HSL breakpoints.
 
-**Implementation:** `src/web/src/fieldlines.ts` — `computeL()` and `lshellColor()`.
+**Implementation:** `src/web/src/fieldlines.ts` — `computeL()`, `lshellColor()`, and `buildLine()` `lshell` branch.
+
+### 12.3 Field-strength mode
+
+Lines are colored per-vertex by radial distance $r$ ($R_E$), used as a proxy for magnetic field magnitude ($B \propto 1/r^3$ for a dipole). This produces the classic "hot" palette seen in published Tsyganenko cross-sections: bright white/yellow near Earth where $B$ is strongest, transitioning through orange → red → purple → blue at large $r$ where $B$ is weak.
+
+Color ramp breakpoints (normalized parameter $t = \mathrm{clamp}((r-1)/30,\,0,\,1)$):
+
+| $r$ range ($R_E$) | Color |
+|---|---|
+| 1.0–4.6 (approx; $t < 0.12$) | White → bright yellow |
+| 4.6–9.4 (approx; $0.12 \le t < 0.30$) | Yellow → orange |
+| 9.4–16.6 (approx; $0.30 \le t < 0.52$) | Orange → deep red |
+| 16.6–22.6 (approx; $0.52 \le t < 0.72$) | Red → deep purple |
+| 22.6–31.0 (approx; $0.72 \le t \le 1.0$) | Purple → blue → light cyan |
+
+Per-vertex colors are stored as a `Float32Array` RGB attribute (`'color'` attribute on the `BufferGeometry`) so each line segment interpolates smoothly. The material uses `vertexColors: true` and opacity 0.92.
+
+**Implementation:** `src/web/src/fieldlines.ts` — `fieldStrengthColor()` and `buildLine()` `fieldstrength` branch with `vertexColors: true`.
 
 ---
 
@@ -629,18 +658,81 @@ Unchecking re-enables manual controls.
 
 ## 14. 3D seed distribution
 
-### 14.1 Full-sphere seed placement
+Seven named presets are available. All seeds are placed at $r = 1.05\,R_E$ (just above the inner boundary) except the equatorial preset, which seeds directly in the GSM equatorial plane. Seeds are placed in geodetic (magnetic latitude, longitude) coordinates, then converted to Cartesian GSM. When more seeds are generated than `n_lines`, a fixed-seed random subsample is drawn (no randomness between calls for the same `n_lines`).
 
-Seeds are distributed across the full sphere rather than a single meridian plane. The algorithm:
+**Implementation:** `src/server/app.py` — `_make_fallback_seeds(n_lines, preset)`.
 
-1. Choose $n_{\mathrm{lat}}$ latitude values uniformly from 55° to 77° magnetic latitude (both hemispheres).
-2. Choose $n_{\mathrm{lon}}$ longitude values uniformly around 360° (typically 4–6 meridians: noon, dawn, dusk, midnight, and intermediates).
-3. Place seeds at $r = 1.05\,R_E$ (just above the inner boundary) at each (lat, lon) grid point.
-4. Mirror each seed to the opposite hemisphere.
+### 14.1 Classic preset (default)
 
-This produces a proper 3D shell of field lines that wraps around Earth, showing the dawn-dusk asymmetry introduced by $B_y^{\mathrm{IMF}}$ and the compression/stretching along the Sun-Earth line.
+Full 3D coverage across all local times and latitude bands. Three latitude groups:
+- **Inner closed** (L~2–3): latitudes 36°–55°, dense longitude sampling (~12 meridians).
+- **Main closed** (L~3–10): latitudes 55°–70°, dense longitude sampling (~12 meridians).
+- **Outer / polar cap** (L~10–30): latitudes 70°–80°, sparser longitude sampling (~6 meridians).
 
-**Implementation:** `src/server/app.py` — `_make_fallback_seeds()`.
+Both hemispheres are seeded at each (lat, lon). This preset produces the most complete picture of the magnetosphere: dayside compression, tail stretching, dawn-dusk asymmetry from $B_y^{\mathrm{IMF}}$, and polar cap geometry.
+
+**Best use:** General-purpose 3D visualization of the full magnetosphere.
+**Camera:** Default perspective view (~30° above the equatorial plane, sunward-tilted).
+
+### 14.2 Meridional preset
+
+Classic noon-midnight meridional cross-section ($Y \approx 0$, i.e. longitudes 0° noon and 180° midnight). Three latitude sub-bands:
+- Inner closed (L~2–4): 36°–60°.
+- Outer closed (L~4–15): 60°–75°.
+- Polar cap / open: 75°–82°.
+
+Both hemispheres seeded. Produces the classical 2D Tsyganenko profile showing compressed dayside versus extended tail lobes, and the open/closed boundary transition.
+
+**Best use:** Comparing with published 2D Tsyganenko cross-section figures; studying noon-midnight asymmetry.
+**Camera:** Default side-on perspective.
+
+### 14.3 Cusp preset
+
+Dayside high-latitude seeds emphasizing the polar cusp and open/closed field line boundary. Latitude range 72°–85°, longitude range −60° to +60° (pre-noon through post-noon), multiple meridians. Both hemispheres.
+
+The cusp is the funnel-shaped region where solar wind plasma can access Earth's magnetosphere along field lines that transition from closed to open. The shape and latitude of the cusp shifts with $P_{\mathrm{dyn}}$ and $B_z^{\mathrm{IMF}}$ (Tsyganenko, 1995; Tsyganenko, 2002).
+
+**Best use:** Studying polar cusp geometry, open/closed boundary location, and response to southward IMF.
+**Camera:** High-latitude polar view.
+
+### 14.4 Tail preset
+
+Nightside and high-latitude seeds for magnetotail lobe and plasma-sheet structure. Latitude range 62°–83°, longitudes 120°–240° (dusk flank through dawn flank across midnight). Two latitude sub-bands:
+- Outer closed → tail lobe: 62°–75°.
+- Open polar cap: 75°–83°.
+
+Both hemispheres. These field lines trace into the deep tail and show whether the plasma sheet is thick (quiet) or thin (storm / substorm), and the degree of tail stretching driven by negative $B_z^{\mathrm{IMF}}$ and large $|$Dst$|$.
+
+**Best use:** Studying magnetotail topology, lobe field lines, and cross-tail current sheet influence.
+**Camera:** Default perspective or tail-looking view.
+
+### 14.5 Equatorial preset
+
+Seeds distributed in the GSM equatorial plane ($z \approx 0.01\,R_E$) at radii 2–18 $R_E$, sampled at multiple azimuthal angles. Three radial sub-bands:
+- Inner ($L \approx 2$–5): $r = 2$–5 $R_E$.
+- Outer radiation belts ($L \approx 5$–10): $r = 5$–10 $R_E$.
+- Outer magnetosphere: $r = 10$–18 $R_E$.
+
+Each seed traces a field line that passes through the equatorial plane at that point, producing the classical equatorial cross-section showing dawn-dusk asymmetry and the compressed dayside.
+
+**Best use:** XY plane (equatorial) cross-section view; studying azimuthal asymmetries in the ring current and outer magnetosphere.
+**Camera auto-preset:** Top-down view — camera at $[0, 0, 28]\,R_E$, looking $-Z$.
+
+### 14.6 XZ-plane preset
+
+Dense noon-midnight meridional section. Identical in angular coverage to the meridional preset but with more latitude points and both subsets (noon and midnight). Latitude range 30°–83° covering inner closed through polar cap. Seeds at $r = 1.05\,R_E$.
+
+**Best use:** High-resolution view of the noon-midnight (XZ) cross-section; comparison with classic textbook magnetosphere profiles.
+**Camera auto-preset:** Dusk side-on view — camera at $[0, 28, 0]\,R_E$, looking $-Y$, which places the XZ plane in the center of the frame.
+
+### 14.7 YZ-plane preset
+
+Dawn-dusk cross-section, the plane normal to the solar wind flow direction. Seeds at longitudes 90° (dusk, $+Y$) and 270° (dawn, $-Y$), same latitude range as xz_plane (30°–83°). Both hemispheres.
+
+This plane cuts perpendicular to the Sun-Earth line and shows the full dawn-dusk extent of the magnetosphere: the lobes, plasma sheet, and dawn-dusk asymmetry introduced by $B_y^{\mathrm{IMF}}$.
+
+**Best use:** Studying the YZ (dawn-dusk) cross-section; $B_y^{\mathrm{IMF}}$-driven asymmetry; tail lobe geometry.
+**Camera auto-preset:** Sunward view — camera at $[28, 0, 0]\,R_E$, looking $-X$, which places the YZ plane in the center of the frame (normal to the solar wind direction).
 
 ---
 
@@ -724,13 +816,14 @@ The scientific value is primarily qualitative exploration; quantitative analysis
 - [Tracer Implementation](./tracer.md) (forthcoming)
 - [Server Implementation](./server.md) (forthcoming)
 
-**Frontend source files documented in this white paper:**
-- `src/web/src/main.ts` — Scene bootstrap, overlays, render loop
-- `src/web/src/fieldlines.ts` — Field line rendering, L-shell coloring
-- `src/web/src/overlays.ts` — Overlay geometry (magnetopause, bow shock, current sheet, solar wind, equatorial plane, polar caps, Dst timeline)
-- `src/web/src/controls.ts` — UI wiring, animation, frame cache
-- `src/web/src/export-mp4.ts` — MP4 video export pipeline
-- `src/web/index.html` — Layout, toggle buttons, sliders, animation controls
+**Frontend source files documented in this white paper (all built, located in `src/web/src/`):**
+- `src/web/src/main.ts` — Scene bootstrap: Three.js scene, Earth (blue sphere + wireframe + atmosphere), GSM axis arrows (+X Sun, +Y Dusk, +Z North), star field, OrbitControls, render loop
+- `src/web/src/fieldlines.ts` — Field line rendering and all three color modes (topology, lshell, fieldstrength); `FieldLineManager` factory; `computeStats()`
+- `src/web/src/controls.ts` — UI wiring: parameter sliders (Pdyn, Dst, IMF Bz, By, n_lines), seed preset buttons with auto-camera, color mode dropdown, overlay toggles, datetime picker, real-time data checkbox, animation loop, frame cache
+- `src/web/src/overlays.ts` — All seven overlay layers: magnetopause (Shue 1998), bow shock, tail current sheet, solar wind particle stream, equatorial plane heatmap, polar cap boundaries, Dst timeline canvas overlay
+- `src/web/src/export-mp4.ts` — Client-side MP4 export pipeline using WebCodecs/H.264 and mp4-muxer
+- `src/web/src/mock-backend.ts` — Development mock backend (WebSocket server stub for local testing without a Python backend)
+- `src/web/index.html` — Layout, toggle buttons, sliders, animation controls, seed preset buttons, camera preset buttons
 
 **Backend endpoints documented in this white paper:**
 - `GET /api/params` — Real-time NOAA DSCOVR solar wind data
